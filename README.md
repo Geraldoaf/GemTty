@@ -8,8 +8,6 @@
 
 A GPU-accelerated terminal emulator written in Go using `raylib-go`, `vt10x`, and `pty`, focused on productivity with native tiling, inline images, and hot-reloading GLSL shaders.
 
-> `[INSERT GEMTTY SCREENSHOT OR GIF HERE]`
-
 ---
 
 ## ✨ Key Features

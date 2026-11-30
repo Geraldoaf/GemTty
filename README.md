@@ -1,79 +1,79 @@
 # Gemtty
 
-**English** | [Português (BR)](README.pt-BR.md)
+**Português (BR)** | [English](README.en.md)
 
 ![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat-square&logo=go&logoColor=white)
 ![Raylib](https://img.shields.io/badge/Raylib--Go-OpenGL-E32636?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)
 
-A GPU-accelerated terminal emulator written in Go using `raylib-go`, `vt10x`, and `pty`, focused on productivity with native tiling, inline images, and hot-reloading GLSL shaders.
+Emulador de terminal em Go construído com `raylib-go`, `vt10x` e `pty`, focado em produtividade com tiling nativo, imagens inline e shaders GLSL com hot-reload.
 
 ---
 
-## ✨ Key Features
+## ✨ Principais Recursos
 
-- **Tabs, groups, and BSP tiling:** automatic grouping by working directory and Hyprland-style (*dwindle*) pane splitting.
-- **Configurable UI:** choose between `sidebar`, `topbar`, or `none`, plus a built-in settings modal (`Ctrl + ,`).
-- **Colors and media:** ANSI/256/TrueColor support, true background transparency, and inline images (`OSC 1337` and Kitty `\x1b_G`).
-- **Hot-reloading GLSL shaders:** multi-pass pipeline with 13 built-in shaders in `shaders/` and support for the Gemtty Shader API (`docs/SHADER_API.md`).
+- **Abas, grupos e tiling BSP:** agrupamento automático por diretório e divisão de painéis estilo Hyprland (*dwindle*).
+- **Interface configurável:** `sidebar`, `topbar` ou `none`, além de menu de configurações integrado (`Ctrl + ,`).
+- **Cores e mídia:** suporte a ANSI/256/TrueColor, transparência real e imagens inline (`OSC 1337` e Kitty `\x1b_G`).
+- **Shaders GLSL com hot-reload:** pipeline multi-pass com 13 shaders prontas em `shaders/` e suporte à Gemtty Shader API (`docs/SHADER_API.md`).
 
 ---
 
-## 🚀 Build & Run
+## 🚀 Como Compilar e Executar
 
-### Prerequisites
+### Pré-requisitos
 - **Go 1.27+**
-- **Linux** with **OpenGL 3.3+** support (and an active compositor for true transparency)
+- **Linux** com suporte a **OpenGL 3.3+** (e compositor ativo para transparência real)
 
-### Quick Start
+### Passo a passo
 
 ```bash
-# Clone the repository
+# Clonar o repositório
 git clone https://github.com/Geraldoaf/GemTty.git
 cd GemTty
 
-# (Optional) Initialize ~/.config/gemtty/shaders with a starter shader template
+# (Opcional) Criar ~/.config/gemtty/shaders com um template de shader
 go run ./cmd/gemtty --init-shaders
 
-# Run in development mode
+# Executar direto em modo dev
 go run ./cmd/gemtty
 
-# Build the binary
+# Compilar o binário
 go build -o gemtty ./cmd/gemtty
 ./gemtty
 
-# Run tests
+# Rodar os testes
 go test -v ./...
 ```
 
 ---
 
-## ⌨️ Shortcuts
+## ⌨️ Atalhos
 
-| Shortcut | Action |
+| Atalho | Ação |
 | :--- | :--- |
-| `Ctrl + ,` or `Ctrl + Shift + +` | Open / close settings (`Esc` closes) |
-| `Ctrl + Shift + T` | New tab |
-| `Ctrl + Shift + G` | New custom group (double-click in Sidebar to rename) |
-| `Ctrl + Shift + L` | Toggle current group between Tabs and Tiling mode |
-| `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Split pane (*dwindle*) |
-| `Ctrl + Alt + Arrows` | Move focus between panes |
-| `Ctrl + Alt + Shift + Arrows` | Resize panes (or drag the divider) |
-| `Ctrl + Shift + E` | Toggle parent split axis (horizontal / vertical) |
-| `Ctrl + Shift + Z` | Toggle zoom on focused pane |
-| `Ctrl + Shift + W` | Close focused pane or tab |
-| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
-| `Ctrl + 1..9` | Jump directly to tab |
-| `Ctrl + Shift + V` | Paste from clipboard |
-| `Ctrl + Shift + S` / `Ctrl + Shift + Alt + S` | Next / previous shader |
-| `Ctrl + Shift + R` | Reload `config.json` and recompile active shader |
-| `Ctrl + Shift + ↑` / `↓` | Increase / decrease background opacity |
+| `Ctrl + ,` ou `Ctrl + Shift + +` | Abrir / fechar configurações (`Esc` fecha) |
+| `Ctrl + Shift + T` | Nova aba |
+| `Ctrl + Shift + G` | Novo grupo customizado (duplo clique na Sidebar para renomear) |
+| `Ctrl + Shift + L` | Alternar grupo entre modo Abas e modo Tiling |
+| `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Dividir painel (*dwindle*) |
+| `Ctrl + Alt + Setas` | Mover foco entre painéis |
+| `Ctrl + Alt + Shift + Setas` | Redimensionar painéis (ou arrastar a divisória) |
+| `Ctrl + Shift + E` | Inverter eixo do split (horizontal / vertical) |
+| `Ctrl + Shift + Z` | Zoom no painel focado |
+| `Ctrl + Shift + W` | Fechar painel ou aba |
+| `Ctrl + Tab` / `Ctrl + Shift + Tab` | Próxima aba / aba anterior |
+| `Ctrl + 1..9` | Ir direto para a aba |
+| `Ctrl + Shift + V` | Colar do clipboard |
+| `Ctrl + Shift + S` / `Ctrl + Shift + Alt + S` | Avançar / voltar shader |
+| `Ctrl + Shift + R` | Recarregar `config.json` e recompilar shader ativa |
+| `Ctrl + Shift + ↑` / `↓` | Aumentar / diminuir opacidade do fundo |
 
 ---
 
-## ⚙️ Configuration
+## ⚙️ Configuração
 
-Configuration is stored in `~/.config/gemtty/config.json`:
+O arquivo de configuração fica em `~/.config/gemtty/config.json`:
 
 ```json
 {
@@ -86,24 +86,24 @@ Configuration is stored in `~/.config/gemtty/config.json`:
 }
 ```
 
-- `session_ui`: `"sidebar"`, `"topbar"`, or `"none"`.
-- Custom shaders (`.glsl` or `.fs`) can be placed in `~/.config/gemtty/shaders/`. See [docs/SHADER_API.md](docs/SHADER_API.md) for full details.
+- `session_ui`: `"sidebar"`, `"topbar"` ou `"none"`.
+- Shaders personalizadas (`.glsl` ou `.fs`) podem ser colocadas em `~/.config/gemtty/shaders/`. Veja detalhes em [docs/SHADER_API.md](docs/SHADER_API.md).
 
 ---
 
 ## 🗺️ Roadmap
 
-- [x] VT100/ANSI emulation with 256-color and TrueColor support
-- [x] Inline images (`OSC 1337` and Kitty Graphics)
-- [x] Tabs, automatic directory grouping, and Hyprland-style BSP tiling
-- [x] Gemtty Shader API v1 with multi-pass pipeline and hot-reload
-- [ ] Native SSH sessions (`internal/session`)
-- [ ] Mouse text selection and scrollback search
-- [ ] Custom color themes and font fallback (Nerd Fonts / emojis)
-- [ ] Pre-built Linux releases
+- [x] Emulação VT100/ANSI com cores 256 e TrueColor
+- [x] Imagens inline (`OSC 1337` e Kitty Graphics)
+- [x] Abas, agrupamento por diretório e tiling BSP estilo Hyprland
+- [x] Gemtty Shader API v1 com pipeline multi-pass e hot-reload
+- [ ] Sessões SSH nativas (`internal/session`)
+- [ ] Seleção de texto com mouse e busca no scrollback
+- [ ] Temas de cores customizáveis e fallback de fontes (Nerd Fonts / emojis)
+- [ ] Releases pré-compiladas para Linux
 
 ---
 
-## 📄 License
+## 📄 Licença
 
-Distributed under the [Apache-2.0](LICENSE) license.
+Distribuído sob a licença [Apache-2.0](LICENSE).

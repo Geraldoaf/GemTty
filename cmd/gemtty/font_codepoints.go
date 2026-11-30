@@ -1,0 +1,195 @@
+package main
+
+import (
+	"encoding/binary"
+	"sort"
+)
+
+func getTerminalCodepoints(ttfData []byte) []rune {
+	extracted := extractTTFCodepoints(ttfData)
+	if len(extracted) > 0 {
+		return extracted
+	}
+	return fallbackTerminalCodepoints()
+}
+
+func fallbackTerminalCodepoints() []rune {
+	ranges := [][2]rune{
+		{0x0020, 0x024F},
+		{0x2000, 0x20CF},
+		{0x2190, 0x21FF},
+		{0x2500, 0x25FF},
+		{0x2600, 0x27BF},
+		{0xE0A0, 0xE0D4},
+	}
+
+	var codepoints []rune
+	for _, span := range ranges {
+		for codepoint := span[0]; codepoint <= span[1]; codepoint++ {
+			codepoints = append(codepoints, codepoint)
+		}
+	}
+	return codepoints
+}
+
+func extractTTFCodepoints(ttfData []byte) []rune {
+	cmapData, ok := findSFNTTable(ttfData, "cmap")
+	if !ok || len(cmapData) < 4 {
+		return nil
+	}
+
+	numSubtables := int(binary.BigEndian.Uint16(cmapData[2:4]))
+	if len(cmapData) < 4+numSubtables*8 {
+		return nil
+	}
+
+	seen := make(map[rune]struct{}, 1500)
+	for subIdx := 0; subIdx < numSubtables; subIdx++ {
+		recOffset := 4 + subIdx*8
+		platformID := binary.BigEndian.Uint16(cmapData[recOffset : recOffset+2])
+		encodingID := binary.BigEndian.Uint16(cmapData[recOffset+2 : recOffset+4])
+		subOffset := int(binary.BigEndian.Uint32(cmapData[recOffset+4 : recOffset+8]))
+
+		if !isUnicodeCmapEncoding(platformID, encodingID) {
+			continue
+		}
+		if subOffset < 0 || subOffset+2 > len(cmapData) {
+			continue
+		}
+
+		subData := cmapData[subOffset:]
+		format := binary.BigEndian.Uint16(subData[0:2])
+		switch format {
+		case 4:
+			parseCmapFormat4(subData, seen)
+		case 12:
+			parseCmapFormat12(subData, seen)
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil
+	}
+
+	result := make([]rune, 0, len(seen))
+	for codepoint := range seen {
+		result = append(result, codepoint)
+	}
+	sort.Slice(result, func(leftIdx, rightIdx int) bool {
+		return result[leftIdx] < result[rightIdx]
+	})
+	return result
+}
+
+func isUnicodeCmapEncoding(platformID, encodingID uint16) bool {
+	if platformID == 0 {
+		return true
+	}
+	return platformID == 3 && (encodingID == 1 || encodingID == 10)
+}
+
+func findSFNTTable(ttfData []byte, targetTag string) ([]byte, bool) {
+	if len(ttfData) < 12 || len(targetTag) != 4 {
+		return nil, false
+	}
+	numTables := int(binary.BigEndian.Uint16(ttfData[4:6]))
+	if len(ttfData) < 12+numTables*16 {
+		return nil, false
+	}
+
+	for tableIdx := 0; tableIdx < numTables; tableIdx++ {
+		recOffset := 12 + tableIdx*16
+		tag := string(ttfData[recOffset : recOffset+4])
+		if tag != targetTag {
+			continue
+		}
+		offset := int(binary.BigEndian.Uint32(ttfData[recOffset+8 : recOffset+12]))
+		length := int(binary.BigEndian.Uint32(ttfData[recOffset+12 : recOffset+16]))
+		if offset < 0 || length < 0 || offset+length > len(ttfData) {
+			return nil, false
+		}
+		return ttfData[offset : offset+length], true
+	}
+	return nil, false
+}
+
+func parseCmapFormat4(subData []byte, seen map[rune]struct{}) {
+	if len(subData) < 16 {
+		return
+	}
+	segCountX2 := int(binary.BigEndian.Uint16(subData[6:8]))
+	segCount := segCountX2 / 2
+	if segCount <= 0 {
+		return
+	}
+
+	endCodesOffset := 14
+	startCodesOffset := endCodesOffset + 2*segCount + 2
+	idDeltasOffset := startCodesOffset + 2*segCount
+	idRangeOffsetBase := idDeltasOffset + 2*segCount
+	if len(subData) < idRangeOffsetBase+2*segCount {
+		return
+	}
+
+	for segIdx := 0; segIdx < segCount; segIdx++ {
+		endCode := binary.BigEndian.Uint16(subData[endCodesOffset+2*segIdx : endCodesOffset+2*segIdx+2])
+		startCode := binary.BigEndian.Uint16(subData[startCodesOffset+2*segIdx : startCodesOffset+2*segIdx+2])
+		if startCode == 0xFFFF && endCode == 0xFFFF {
+			break
+		}
+
+		idDelta := int32(int16(binary.BigEndian.Uint16(subData[idDeltasOffset+2*segIdx : idDeltasOffset+2*segIdx+2])))
+		rangeFieldOffset := idRangeOffsetBase + 2*segIdx
+		rangeOffset := int(binary.BigEndian.Uint16(subData[rangeFieldOffset : rangeFieldOffset+2]))
+
+		for code := uint32(startCode); code <= uint32(endCode); code++ {
+			if code < 32 {
+				continue
+			}
+			var glyphID uint16
+			if rangeOffset == 0 {
+				glyphID = uint16(int32(code) + idDelta)
+			} else {
+				glyphPos := rangeFieldOffset + rangeOffset + 2*int(code-uint32(startCode))
+				if glyphPos < 0 || glyphPos+2 > len(subData) {
+					continue
+				}
+				rawGlyph := binary.BigEndian.Uint16(subData[glyphPos : glyphPos+2])
+				if rawGlyph != 0 {
+					glyphID = uint16(int32(rawGlyph) + idDelta)
+				}
+			}
+			if glyphID != 0 {
+				seen[rune(code)] = struct{}{}
+			}
+		}
+	}
+}
+
+func parseCmapFormat12(subData []byte, seen map[rune]struct{}) {
+	if len(subData) < 16 {
+		return
+	}
+	numGroups := int(binary.BigEndian.Uint32(subData[12:16]))
+	if numGroups <= 0 || len(subData) < 16+numGroups*12 {
+		return
+	}
+
+	for groupIdx := 0; groupIdx < numGroups; groupIdx++ {
+		groupOffset := 16 + groupIdx*12
+		startCode := binary.BigEndian.Uint32(subData[groupOffset : groupOffset+4])
+		endCode := binary.BigEndian.Uint32(subData[groupOffset+4 : groupOffset+8])
+		if endCode > 0x10FFFF {
+			endCode = 0x10FFFF
+		}
+		if startCode > endCode {
+			continue
+		}
+		for code := startCode; code <= endCode; code++ {
+			if code < 32 {
+				continue
+			}
+			seen[rune(code)] = struct{}{}
+		}
+	}
+}

@@ -1,0 +1,12 @@
+# Binários compilados
+/gemtty
+/gesh
+/terminal
+*.exe
+
+# Logs e temporários
+*.log
+*.out
+
+# Arquivos locais de agente
+/skills/

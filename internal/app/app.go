@@ -1,0 +1,1115 @@
+package app
+
+import (
+	"fmt"
+	"gemtty/internal/config"
+	"gemtty/internal/layout"
+	"gemtty/internal/render"
+	"gemtty/internal/session"
+	"gemtty/internal/terminal"
+	"gemtty/internal/ui"
+	"log"
+	"math"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	rl "github.com/gen2brain/raylib-go/raylib"
+	"github.com/hinshun/vt10x"
+)
+
+type shaderPreset struct {
+	label string
+	paths []string
+}
+
+type App struct {
+	cfg        config.Config
+	font       rl.Font
+	charWidth  int
+	charHeight int
+
+	sessionUI ui.SessionUI
+	settings  *ui.SettingsModal
+	pipeline  *render.Pipeline
+
+	opacity       float32
+	shaderPresets []shaderPreset
+	presetIdx     int
+
+	panes              []*paneState
+	paneByID           map[int]*paneState
+	groups             map[string]*groupState
+	groupMembers       map[string][]int
+	paneGroupKey       map[int]string
+	activePaneID       int
+	nextPaneID         int
+	nextCustomGroupNum int
+	draggingSplit      *layout.Node
+
+	renamingGroupKey string
+	renameBuffer     string
+
+	lastWinW int
+	lastWinH int
+
+	toastText  string
+	toastUntil time.Time
+}
+
+func New(cfg config.Config, font rl.Font) (*App, error) {
+	if _, err := config.EnsureShadersDir(); err != nil {
+		log.Println("Aviso: não foi possível criar diretório de shaders do usuário:", err)
+	}
+
+	glyphSize := rl.MeasureTextEx(font, "M", float32(cfg.FontSize), 0)
+	charWidth, charHeight := int(glyphSize.X), int(glyphSize.Y)
+	if charWidth <= 0 {
+		charWidth = 10
+	}
+	if charHeight <= 0 {
+		charHeight = 20
+	}
+
+	opacity := clampOpacity(cfg.BackgroundOpacity)
+	bgColor := bgColorWithOpacity(opacity)
+	pipeline := render.NewPipeline(bgColor)
+	pipeline.SetParamOverrides(cfg.ShaderParams)
+
+	presets := buildShaderPresets(cfg)
+	presetIdx := 0
+	var initialToast string
+	if len(cfg.Shaders) > 0 && len(presets) > 1 {
+		presetIdx = 1
+		if errMsg := pipeline.LoadShaders(presets[presetIdx].paths); errMsg != "" {
+			initialToast = "Erro shader: " + errMsg
+		}
+	}
+
+	application := &App{
+		cfg:                cfg,
+		font:               font,
+		charWidth:          charWidth,
+		charHeight:         charHeight,
+		sessionUI:          ui.NewSessionUI(cfg.SessionUI),
+		settings:           ui.NewSettingsModal(),
+		pipeline:           pipeline,
+		opacity:            opacity,
+		shaderPresets:      presets,
+		presetIdx:          presetIdx,
+		paneByID:           make(map[int]*paneState),
+		groups:             make(map[string]*groupState),
+		groupMembers:       make(map[string][]int),
+		paneGroupKey:       make(map[int]string),
+		nextPaneID:         1,
+		nextCustomGroupNum: 1,
+		lastWinW:           rl.GetRenderWidth(),
+		lastWinH:           rl.GetRenderHeight(),
+	}
+	if initialToast != "" {
+		application.showToast(initialToast)
+	}
+
+	if err := application.spawnPane("", "", false); err != nil {
+		return nil, err
+	}
+	return application, nil
+}
+
+func buildShaderPresets(cfg config.Config) []shaderPreset {
+	presets := []shaderPreset{
+		{label: "Desligada", paths: nil},
+	}
+
+	if len(cfg.Shaders) > 0 {
+		resolved := make([]string, 0, len(cfg.Shaders))
+		for _, entry := range cfg.Shaders {
+			if shaderPath := config.ResolveShaderPath(entry); shaderPath != "" {
+				resolved = append(resolved, shaderPath)
+			}
+		}
+		if len(resolved) > 0 {
+			presets = append(presets, shaderPreset{
+				label: "Config",
+				paths: resolved,
+			})
+		}
+	}
+
+	// Descobre shaders do usuário (~/.config/gemtty/shaders) e embutidas (./shaders)
+	for _, shaderPath := range config.DiscoverShaders() {
+		presets = append(presets, shaderPreset{
+			label: filepath.Base(shaderPath),
+			paths: []string{shaderPath},
+		})
+	}
+
+	return presets
+}
+
+func clampOpacity(opacity float32) float32 {
+	if opacity < 0.20 {
+		return 0.20
+	}
+	if opacity > 1.0 {
+		return 1.0
+	}
+	return opacity
+}
+
+func bgColorWithOpacity(opacity float32) rl.Color {
+	base := terminal.DefaultBGColor
+	return rl.NewColor(base.R, base.G, base.B, uint8(math.Round(float64(opacity)*255)))
+}
+
+func (app *App) showToast(msg string) {
+	app.toastText = msg
+	app.toastUntil = time.Now().Add(2500 * time.Millisecond)
+}
+
+func (app *App) terminalBounds() rl.Rectangle {
+	return app.sessionUI.TerminalBounds(float32(rl.GetScreenWidth()), float32(rl.GetScreenHeight()))
+}
+
+func (app *App) gridBounds() rl.Rectangle {
+	return app.sessionUI.GridBounds(float32(rl.GetScreenWidth()), float32(rl.GetScreenHeight()))
+}
+
+func (app *App) calcGrid(bounds rl.Rectangle) (int, int) {
+	availW := bounds.Width - 18
+	availH := bounds.Height - 12
+	cols := int(availW) / app.charWidth
+	rows := int(availH) / app.charHeight
+	if cols < 1 {
+		cols = 1
+	}
+	if rows < 1 {
+		rows = 1
+	}
+	return cols, rows
+}
+
+func (app *App) buildSessionItems() []ui.SessionItem {
+	items := make([]ui.SessionItem, len(app.panes))
+	for idx, pane := range app.panes {
+		customName := ""
+		if pane.customGroupID != "" {
+			if group, ok := app.groups[pane.customGroupID]; ok {
+				customName = group.customName
+			}
+		}
+		items[idx] = ui.SessionItem{
+			ID:              pane.id,
+			Title:           fmt.Sprintf("%d. %s", idx+1, pane.instance.Session.Title()),
+			WorkingDir:      pane.instance.WorkingDir(),
+			CustomGroupID:   pane.customGroupID,
+			CustomGroupName: customName,
+		}
+	}
+	return items
+}
+
+func (app *App) syncGroups() bool {
+	items := app.buildSessionItems()
+	autoDirCounts := ui.CountAutoDirs(items)
+
+	newMembers := make(map[string][]int, len(items))
+	newPaneKeys := make(map[int]string, len(items))
+	changed := false
+
+	for idx, pane := range app.panes {
+		groupKey := ui.ResolveGroupKey(items[idx], autoDirCounts)
+		if groupKey == "" {
+			groupKey = fmt.Sprintf("pane:%d", pane.id)
+		}
+		if app.paneGroupKey[pane.id] != groupKey {
+			changed = true
+		}
+		newPaneKeys[pane.id] = groupKey
+		newMembers[groupKey] = append(newMembers[groupKey], pane.id)
+	}
+
+	area := app.gridBounds()
+	for groupKey, memberIDs := range newMembers {
+		group, exists := app.groups[groupKey]
+		if !exists {
+			isCustom := strings.HasPrefix(groupKey, "custom:")
+			group = &groupState{
+				key:      groupKey,
+				isCustom: isCustom,
+			}
+			app.groups[groupKey] = group
+			changed = true
+		}
+		group.syncMembers(memberIDs, area, app.cfg.PaneGap)
+	}
+
+	for groupKey := range app.groups {
+		if len(newMembers[groupKey]) == 0 {
+			delete(app.groups, groupKey)
+			if app.renamingGroupKey == groupKey {
+				app.renamingGroupKey = ""
+				app.renameBuffer = ""
+			}
+			changed = true
+		}
+	}
+
+	app.groupMembers = newMembers
+	app.paneGroupKey = newPaneKeys
+
+	if activeGroup := app.activeGroup(); activeGroup != nil {
+		activeGroup.focusedPaneID = app.activePaneID
+	}
+	return changed
+}
+
+func (app *App) activeGroup() *groupState {
+	key := app.paneGroupKey[app.activePaneID]
+	return app.groups[key]
+}
+
+func (app *App) activePane() *paneState {
+	return app.paneByID[app.activePaneID]
+}
+
+func (app *App) resizeAllPanes() {
+	area := app.gridBounds()
+	for _, group := range app.groups {
+		layouts, _ := group.computeLayout(area, app.cfg.PaneGap, group.focusedPaneID)
+		if !group.tiled {
+			for _, memberID := range app.groupMembers[group.key] {
+				if pane := app.paneByID[memberID]; pane != nil {
+					cols, rows := app.calcGrid(area)
+					pane.instance.Resize(cols, rows)
+				}
+			}
+			continue
+		}
+		for _, paneLayout := range layouts {
+			if pane := app.paneByID[paneLayout.PaneID]; pane != nil {
+				cols, rows := app.calcGrid(paneLayout.Rect)
+				pane.instance.Resize(cols, rows)
+			}
+		}
+	}
+}
+
+func (app *App) allocatePaneID() int {
+	paneID := app.nextPaneID
+	app.nextPaneID++
+	return paneID
+}
+
+func (app *App) spawnPane(customGroupID, workDir string, enableTiling bool) error {
+	area := app.gridBounds()
+	cols, rows := app.calcGrid(area)
+	sess, err := session.Open(session.Options{
+		Kind:    session.KindLocal,
+		Rows:    rows,
+		Cols:    cols,
+		Shell:   app.cfg.Shell,
+		WorkDir: workDir,
+	})
+	if err != nil {
+		return err
+	}
+
+	inst := terminal.NewInstance(sess, cols, rows)
+	inst.SetCellSize(app.charWidth, app.charHeight)
+
+	pane := &paneState{
+		id:            app.allocatePaneID(),
+		instance:      inst,
+		customGroupID: customGroupID,
+	}
+	app.panes = append(app.panes, pane)
+	app.paneByID[pane.id] = pane
+	app.activePaneID = pane.id
+	app.draggingSplit = nil
+
+	app.syncGroups()
+	if enableTiling {
+		if group := app.activeGroup(); group != nil {
+			group.tiled = true
+			group.zoomed = false
+		}
+	}
+	app.resizeAllPanes()
+	return nil
+}
+
+func (app *App) createCustomGroup() {
+	groupKey := fmt.Sprintf("custom:%d", app.nextCustomGroupNum)
+	groupName := fmt.Sprintf("Grupo %d", app.nextCustomGroupNum)
+	app.nextCustomGroupNum++
+
+	app.groups[groupKey] = &groupState{
+		key:        groupKey,
+		isCustom:   true,
+		customName: groupName,
+	}
+
+	workDir := ""
+	if active := app.activePane(); active != nil {
+		workDir = active.instance.WorkingDir()
+	}
+	if err := app.spawnPane(groupKey, workDir, false); err != nil {
+		delete(app.groups, groupKey)
+		log.Println("Erro ao criar grupo:", err)
+		return
+	}
+	app.showToast(groupName + " criado (duplo clique para renomear)")
+}
+
+func (app *App) spawnInGroup(groupKey string, enableTiling bool) {
+	var customGroupID string
+	var workDir string
+
+	if strings.HasPrefix(groupKey, "custom:") {
+		customGroupID = groupKey
+		if group, ok := app.groups[groupKey]; ok {
+			if pane := app.paneByID[group.focusedPaneID]; pane != nil {
+				workDir = pane.instance.WorkingDir()
+			}
+		}
+	} else if strings.HasPrefix(groupKey, "dir:") {
+		workDir = strings.TrimPrefix(groupKey, "dir:")
+	} else if active := app.activePane(); active != nil {
+		customGroupID = active.customGroupID
+		workDir = active.instance.WorkingDir()
+	}
+
+	if err := app.spawnPane(customGroupID, workDir, enableTiling); err != nil {
+		log.Println("Erro ao criar sessao no grupo:", err)
+	}
+}
+
+func (app *App) splitActiveGroupDwindle() {
+	groupKey := app.paneGroupKey[app.activePaneID]
+	app.spawnInGroup(groupKey, true)
+}
+
+func (app *App) toggleGroupTiling(groupKey string) {
+	if groupKey == "" {
+		return
+	}
+	group, ok := app.groups[groupKey]
+	if !ok {
+		return
+	}
+	group.tiled = !group.tiled
+	group.zoomed = false
+	if group.focusedPaneID != 0 {
+		app.focusPane(group.focusedPaneID)
+	}
+	app.resizeAllPanes()
+	if group.tiled {
+		app.showToast("Tiling ativado no grupo")
+	} else {
+		app.showToast("Modo abas ativado no grupo")
+	}
+}
+
+func (app *App) focusPane(paneID int) {
+	if _, ok := app.paneByID[paneID]; !ok {
+		return
+	}
+	app.activePaneID = paneID
+	app.draggingSplit = nil
+	if group := app.activeGroup(); group != nil {
+		group.focusedPaneID = paneID
+	}
+	if pane := app.activePane(); pane != nil {
+		pane.hasLastCursor = false
+	}
+}
+
+func (app *App) closePaneByID(paneID int) {
+	if len(app.panes) <= 1 {
+		return
+	}
+
+	targetIdx := -1
+	for idx, pane := range app.panes {
+		if pane.id == paneID {
+			targetIdx = idx
+			break
+		}
+	}
+	if targetIdx < 0 {
+		return
+	}
+
+	oldGroupKey := app.paneGroupKey[paneID]
+	app.panes[targetIdx].instance.Close()
+	app.panes = append(app.panes[:targetIdx], app.panes[targetIdx+1:]...)
+	delete(app.paneByID, paneID)
+
+	if app.activePaneID == paneID {
+		nextID := 0
+		for _, memberID := range app.groupMembers[oldGroupKey] {
+			if memberID != paneID {
+				nextID = memberID
+				break
+			}
+		}
+		if nextID == 0 {
+			nextIdx := targetIdx
+			if nextIdx >= len(app.panes) {
+				nextIdx = len(app.panes) - 1
+			}
+			nextID = app.panes[nextIdx].id
+		}
+		app.activePaneID = nextID
+	}
+
+	app.draggingSplit = nil
+	app.syncGroups()
+	app.resizeAllPanes()
+}
+
+func (app *App) resetCursorAnimations() {
+	for _, pane := range app.panes {
+		pane.hasLastCursor = false
+	}
+}
+
+func (app *App) adjustOpacity(delta float32) {
+	app.opacity = clampOpacity(float32(math.Round(float64(app.opacity+delta)*20) / 20))
+	app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
+	app.showToast(fmt.Sprintf("Opacidade: %d%%", int(math.Round(float64(app.opacity)*100))))
+}
+
+func (app *App) adjustPaneGap(delta float32) {
+	app.cfg.PaneGap = config.ClampPaneGap(app.cfg.PaneGap + delta)
+	app.resizeAllPanes()
+	app.showToast(fmt.Sprintf("Gap: %dpx", int(math.Round(float64(app.cfg.PaneGap)))))
+}
+
+func (app *App) adjustPaneBorder(delta float32) {
+	rounded := float32(math.Round(float64(app.cfg.PaneBorderSize+delta)*2) / 2)
+	app.cfg.PaneBorderSize = config.ClampPaneBorderSize(rounded)
+	app.showToast(fmt.Sprintf("Borda: %.1fpx", app.cfg.PaneBorderSize))
+}
+
+func (app *App) cycleShader(step int) {
+	if len(app.shaderPresets) <= 1 {
+		app.showToast("Nenhuma shader encontrada (~/.config/gemtty/shaders ou ./shaders)")
+		return
+	}
+	totalPresets := len(app.shaderPresets)
+	app.presetIdx = (app.presetIdx + step + totalPresets) % totalPresets
+	preset := app.shaderPresets[app.presetIdx]
+	errMsg := app.pipeline.LoadShaders(preset.paths)
+	if errMsg != "" {
+		app.showToast("Erro shader: " + errMsg)
+		return
+	}
+	app.showToast(fmt.Sprintf("Shader (%d/%d): %s", app.presetIdx+1, totalPresets, app.pipeline.ActiveSummary()))
+}
+
+func (app *App) applySessionUI(mode string) {
+	normalized := config.NormalizeSessionUI(mode)
+	if normalized == app.cfg.SessionUI {
+		return
+	}
+	app.cfg.SessionUI = normalized
+	app.sessionUI = ui.NewSessionUI(normalized)
+	app.resetCursorAnimations()
+	app.resizeAllPanes()
+}
+
+func (app *App) saveCurrentConfig() {
+	app.cfg.BackgroundOpacity = app.opacity
+	if app.presetIdx == 0 {
+		app.cfg.Shaders = nil
+	} else if app.presetIdx > 0 && app.presetIdx < len(app.shaderPresets) {
+		preset := app.shaderPresets[app.presetIdx]
+		if preset.label != "Config" {
+			app.cfg.Shaders = []string{preset.label}
+		}
+	}
+
+	if err := config.Save(app.cfg); err != nil {
+		app.showToast("Erro ao salvar config: " + err.Error())
+		return
+	}
+	app.showToast("Config salva em ~/.config/gemtty/config.json")
+}
+
+func (app *App) handleSettingsAction(action ui.SettingsAction) {
+	if action.Close {
+		app.settings.IsOpen = false
+		return
+	}
+	if action.SetSessionUI != "" {
+		app.applySessionUI(action.SetSessionUI)
+	}
+	if action.OpacityDelta != 0 {
+		app.adjustOpacity(action.OpacityDelta)
+	}
+	if action.ShaderStep != 0 {
+		app.cycleShader(action.ShaderStep)
+	}
+	if action.GapDelta != 0 {
+		app.adjustPaneGap(action.GapDelta)
+	}
+	if action.BorderDelta != 0 {
+		app.adjustPaneBorder(action.BorderDelta)
+	}
+	if action.SaveConfig {
+		app.saveCurrentConfig()
+	}
+}
+
+func (app *App) reloadShadersAndConfig() {
+	var prevLabel string
+	if app.presetIdx >= 0 && app.presetIdx < len(app.shaderPresets) {
+		prevLabel = app.shaderPresets[app.presetIdx].label
+	}
+
+	newCfg := config.Load()
+	app.cfg.Shaders = newCfg.Shaders
+	app.cfg.ShaderParams = newCfg.ShaderParams
+	app.cfg.PaneGap = newCfg.PaneGap
+	app.cfg.PaneBorderSize = newCfg.PaneBorderSize
+	app.pipeline.SetParamOverrides(app.cfg.ShaderParams)
+	if newCfg.SessionUI != app.cfg.SessionUI {
+		app.applySessionUI(newCfg.SessionUI)
+	} else {
+		app.resizeAllPanes()
+	}
+
+	app.shaderPresets = buildShaderPresets(app.cfg)
+	app.presetIdx = 0
+	for presetIdx, preset := range app.shaderPresets {
+		if preset.label == prevLabel {
+			app.presetIdx = presetIdx
+			break
+		}
+	}
+
+	if prevLabel == "Config" && app.presetIdx < len(app.shaderPresets) && app.shaderPresets[app.presetIdx].label == "Config" {
+		if errMsg := app.pipeline.LoadShaders(app.shaderPresets[app.presetIdx].paths); errMsg != "" {
+			app.showToast("Erro shader: " + errMsg)
+			return
+		}
+		app.showToast("Config recarregada: " + app.pipeline.ActiveSummary())
+		return
+	}
+
+	if app.pipeline.HasShaders() {
+		reloaded, errMsg := app.pipeline.ForceReload()
+		if errMsg != "" {
+			app.showToast("Erro shader: " + errMsg)
+		} else if reloaded {
+			app.showToast("Shader recarregada: " + app.pipeline.ActiveSummary())
+		}
+		return
+	}
+
+	app.showToast(fmt.Sprintf("Lista de shaders atualizada (%d disponíveis)", len(app.shaderPresets)-1))
+}
+
+func (app *App) handleGroupRenameInput() bool {
+	if app.renamingGroupKey == "" {
+		return false
+	}
+
+	for key := rl.GetCharPressed(); key > 0; key = rl.GetCharPressed() {
+		if key >= 32 {
+			app.renameBuffer += string(key)
+		}
+	}
+
+	if rl.IsKeyPressed(rl.KeyBackspace) || rl.IsKeyPressedRepeat(rl.KeyBackspace) {
+		if len(app.renameBuffer) > 0 {
+			_, lastSize := utf8.DecodeLastRuneInString(app.renameBuffer)
+			app.renameBuffer = app.renameBuffer[:len(app.renameBuffer)-lastSize]
+		}
+	}
+
+	if rl.IsKeyPressed(rl.KeyEnter) || rl.IsKeyPressed(rl.KeyKpEnter) {
+		trimmed := strings.TrimSpace(app.renameBuffer)
+		if trimmed != "" {
+			if group, ok := app.groups[app.renamingGroupKey]; ok {
+				group.customName = trimmed
+			}
+		}
+		app.renamingGroupKey = ""
+		app.renameBuffer = ""
+		return true
+	}
+
+	if rl.IsKeyPressed(rl.KeyEscape) {
+		app.renamingGroupKey = ""
+		app.renameBuffer = ""
+		return true
+	}
+
+	return true
+}
+
+func (app *App) handlePaneMouseInteraction() bool {
+	group := app.activeGroup()
+	if group == nil || !group.tiled || group.zoomed || group.root == nil || group.root.IsLeaf() {
+		app.draggingSplit = nil
+		return false
+	}
+
+	mouse := rl.GetMousePosition()
+	termBounds := app.terminalBounds()
+
+	if app.draggingSplit != nil {
+		if rl.IsMouseButtonDown(rl.MouseLeftButton) {
+			splitArea, found := layout.FindSplitArea(group.root, app.draggingSplit, termBounds, app.cfg.PaneGap)
+			if found && layout.SetSplitRatioFromPointer(layout.SplitGap{Node: app.draggingSplit, Axis: app.draggingSplit.Axis}, splitArea, mouse) {
+				app.resizeAllPanes()
+			}
+			return true
+		}
+		app.draggingSplit = nil
+	}
+
+	if !rl.IsMouseButtonPressed(rl.MouseLeftButton) || !rl.CheckCollisionPointRec(mouse, termBounds) {
+		return false
+	}
+
+	panes, gaps := group.computeLayout(termBounds, app.cfg.PaneGap, app.activePaneID)
+	for _, gap := range gaps {
+		if rl.CheckCollisionPointRec(mouse, gap.Rect) {
+			app.draggingSplit = gap.Node
+			return true
+		}
+	}
+	for _, pane := range panes {
+		if rl.CheckCollisionPointRec(mouse, pane.Rect) {
+			app.focusPane(pane.PaneID)
+			return false
+		}
+	}
+	return false
+}
+
+func (app *App) handleTilingShortcuts(ctrlHeld, shiftHeld, altHeld bool) bool {
+	group := app.activeGroup()
+	if group == nil {
+		return false
+	}
+	area := app.gridBounds()
+
+	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyG) {
+		app.createCustomGroup()
+		return true
+	}
+	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyL) {
+		app.toggleGroupTiling(group.key)
+		return true
+	}
+	if ctrlHeld && shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyEnter) || rl.IsKeyPressed(rl.KeyKpEnter) || rl.IsKeyPressed(rl.KeyD)) {
+		app.splitActiveGroupDwindle()
+		return true
+	}
+	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyE) {
+		if group.tiled && !group.zoomed && layout.ToggleParentAxis(group.root, app.activePaneID) {
+			app.resizeAllPanes()
+		}
+		return true
+	}
+	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyZ) {
+		members := app.groupMembers[group.key]
+		if group.tiled && len(members) > 1 {
+			group.zoomed = !group.zoomed
+			app.resizeAllPanes()
+			if group.zoomed {
+				app.showToast("Painel em zoom (Ctrl+Shift+Z para restaurar)")
+			} else {
+				app.showToast("Tiling restaurado")
+			}
+		}
+		return true
+	}
+
+	dir, hasDir := pressedDirectionKey()
+	if !hasDir {
+		return false
+	}
+	if ctrlHeld && altHeld && !shiftHeld {
+		if group.tiled && !group.zoomed {
+			panes, _ := group.computeLayout(area, app.cfg.PaneGap, app.activePaneID)
+			if nextID, found := layout.FindNeighbor(panes, app.activePaneID, dir); found {
+				app.focusPane(nextID)
+			}
+		} else {
+			app.cycleMemberInActiveGroup(dir == layout.DirRight || dir == layout.DirDown)
+		}
+		return true
+	}
+	if ctrlHeld && altHeld && shiftHeld {
+		if group.tiled && !group.zoomed && layout.AdjustSplitRatio(group.root, app.activePaneID, dir, 0.05) {
+			app.resizeAllPanes()
+		}
+		return true
+	}
+	return false
+}
+
+func (app *App) cycleMemberInActiveGroup(forward bool) {
+	group := app.activeGroup()
+	if group == nil {
+		return
+	}
+	members := app.groupMembers[group.key]
+	if len(members) <= 1 {
+		return
+	}
+	currPos := 0
+	for idx, memberID := range members {
+		if memberID == app.activePaneID {
+			currPos = idx
+			break
+		}
+	}
+	step := 1
+	if !forward {
+		step = -1
+	}
+	nextPos := (currPos + step + len(members)) % len(members)
+	app.focusPane(members[nextPos])
+}
+
+func pressedDirectionKey() (layout.Direction, bool) {
+	switch {
+	case rl.IsKeyPressed(rl.KeyLeft):
+		return layout.DirLeft, true
+	case rl.IsKeyPressed(rl.KeyRight):
+		return layout.DirRight, true
+	case rl.IsKeyPressed(rl.KeyUp):
+		return layout.DirUp, true
+	case rl.IsKeyPressed(rl.KeyDown):
+		return layout.DirDown, true
+	default:
+		return 0, false
+	}
+}
+
+func (app *App) Update() {
+	currWinW := rl.GetRenderWidth()
+	currWinH := rl.GetRenderHeight()
+	windowChanged := (currWinW != app.lastWinW) || (currWinH != app.lastWinH)
+	app.lastWinW, app.lastWinH = currWinW, currWinH
+
+	if reloaded, errMsg := app.pipeline.CheckHotReload(); errMsg != "" {
+		app.showToast("Erro shader: " + errMsg)
+	} else if reloaded {
+		app.showToast("Hot-reload: " + app.pipeline.ActiveSummary())
+	}
+
+	groupsChanged := app.syncGroups()
+	uiLayoutChanged := !app.settings.IsOpen && app.sessionUI.Update()
+	if groupsChanged || uiLayoutChanged || windowChanged {
+		app.resizeAllPanes()
+	}
+
+	if app.handleGroupRenameInput() {
+		return
+	}
+
+	ctrlHeld := rl.IsKeyDown(rl.KeyLeftControl) || rl.IsKeyDown(rl.KeyRightControl)
+	shiftHeld := rl.IsKeyDown(rl.KeyLeftShift) || rl.IsKeyDown(rl.KeyRightShift)
+	altHeld := rl.IsKeyDown(rl.KeyLeftAlt) || rl.IsKeyDown(rl.KeyRightAlt)
+	uiShortcutUsed := uiLayoutChanged
+
+	if !app.settings.IsOpen && app.handlePaneMouseInteraction() {
+		uiShortcutUsed = true
+	}
+
+	openSettingsShortcut := ctrlHeld && !altHeld && (rl.IsKeyPressed(rl.KeyComma) ||
+		(shiftHeld && (rl.IsKeyPressed(rl.KeyEqual) || rl.IsKeyPressed(rl.KeyKpAdd))))
+
+	if openSettingsShortcut {
+		app.settings.Toggle()
+		uiShortcutUsed = true
+	} else if app.settings.IsOpen {
+		if rl.IsKeyPressed(rl.KeyEscape) {
+			app.settings.IsOpen = false
+		}
+		uiShortcutUsed = true
+	} else if app.handleTilingShortcuts(ctrlHeld, shiftHeld, altHeld) {
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyT) {
+		if err := app.spawnPane("", "", false); err != nil {
+			log.Println("Erro ao criar sessao:", err)
+		}
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyW) {
+		app.closePaneByID(app.activePaneID)
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyS) {
+		if altHeld {
+			app.cycleShader(-1)
+		} else {
+			app.cycleShader(1)
+		}
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyR) {
+		app.reloadShadersAndConfig()
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && (rl.IsKeyPressed(rl.KeyUp) || rl.IsKeyPressedRepeat(rl.KeyUp)) {
+		app.adjustOpacity(0.05)
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && (rl.IsKeyPressed(rl.KeyDown) || rl.IsKeyPressedRepeat(rl.KeyDown)) {
+		app.adjustOpacity(-0.05)
+		uiShortcutUsed = true
+	} else if ctrlHeld && rl.IsKeyPressed(rl.KeyTab) && len(app.panes) > 1 {
+		currIdx := app.indexOfPane(app.activePaneID)
+		if shiftHeld {
+			currIdx = (currIdx - 1 + len(app.panes)) % len(app.panes)
+		} else {
+			currIdx = (currIdx + 1) % len(app.panes)
+		}
+		app.focusPane(app.panes[currIdx].id)
+		uiShortcutUsed = true
+	} else if ctrlHeld && !shiftHeld {
+		for keyCode := int32(rl.KeyOne); keyCode <= int32(rl.KeyNine); keyCode++ {
+			if rl.IsKeyPressed(keyCode) {
+				idx := int(keyCode - rl.KeyOne)
+				if idx < len(app.panes) {
+					app.focusPane(app.panes[idx].id)
+				}
+				uiShortcutUsed = true
+				break
+			}
+		}
+	}
+
+	if !uiShortcutUsed && !app.settings.IsOpen {
+		focused := app.activePane()
+		if focused != nil && focused.instance != nil {
+			focused.instance.VT.Lock()
+			appCursor := focused.instance.VT.Mode()&vt10x.ModeAppCursor != 0
+			focused.instance.VT.Unlock()
+			terminal.HandleInput(focused.instance.Session, appCursor)
+		}
+	}
+}
+
+func (app *App) indexOfPane(paneID int) int {
+	for idx, pane := range app.panes {
+		if pane.id == paneID {
+			return idx
+		}
+	}
+	return 0
+}
+
+func (app *App) buildFrameUniforms(pane *paneState, paneRect, termBounds rl.Rectangle) render.FrameUniforms {
+	var curRect rl.Rectangle
+	if pane != nil && pane.instance != nil {
+		pane.instance.VT.Lock()
+		curVisible := pane.instance.VT.CursorVisible()
+		cur := pane.instance.VT.Cursor()
+		pane.instance.VT.Unlock()
+
+		if curVisible {
+			curRect = rl.NewRectangle(
+				(paneRect.X-termBounds.X)+10+float32(cur.X*app.charWidth),
+				(paneRect.Y-termBounds.Y)+6+float32(cur.Y*app.charHeight),
+				float32(app.charWidth),
+				float32(app.charHeight),
+			)
+			if !pane.hasLastCursor {
+				pane.lastCursorRect = curRect
+				pane.prevCursorRect = curRect
+				pane.hasLastCursor = true
+			} else if curRect != pane.lastCursorRect {
+				pane.prevCursorRect = pane.lastCursorRect
+				pane.lastCursorRect = curRect
+				pane.cursorMoveTime = float32(rl.GetTime())
+			}
+		}
+	}
+
+	mouse := rl.GetMousePosition()
+	termMouse := rl.NewVector2(mouse.X-termBounds.X, mouse.Y-termBounds.Y)
+
+	var prevRect rl.Rectangle
+	var moveTime float32
+	if pane != nil {
+		prevRect = pane.prevCursorRect
+		moveTime = pane.cursorMoveTime
+	}
+
+	return render.FrameUniforms{
+		Cursor:         curRect,
+		PrevCursor:     prevRect,
+		CursorMoveTime: moveTime,
+		Mouse:          termMouse,
+		Opacity:        app.opacity,
+	}
+}
+
+func (app *App) drawPaneBorders(group *groupState, panes []layout.PaneBounds, gaps []layout.SplitGap) {
+	if group == nil || (len(panes) <= 1 && !group.zoomed) {
+		return
+	}
+
+	render.BeginOverlayBlend()
+	defer rl.EndBlendMode()
+
+	mouse := rl.GetMousePosition()
+	for _, gap := range gaps {
+		if app.draggingSplit == gap.Node || rl.CheckCollisionPointRec(mouse, gap.Rect) {
+			rl.DrawRectangleRec(gap.Rect, rl.NewColor(97, 175, 239, 90))
+		}
+	}
+
+	if app.cfg.PaneBorderSize <= 0 {
+		return
+	}
+
+	unfocusedThickness := app.cfg.PaneBorderSize * 0.75
+	if unfocusedThickness < 1 {
+		unfocusedThickness = 1
+	}
+
+	for _, pane := range panes {
+		isFocused := pane.PaneID == app.activePaneID
+		borderColor := rl.NewColor(55, 62, 80, 185)
+		thickness := unfocusedThickness
+		if isFocused {
+			thickness = app.cfg.PaneBorderSize
+			if group.zoomed {
+				borderColor = rl.NewColor(229, 192, 123, 240)
+			} else {
+				borderColor = rl.NewColor(97, 175, 239, 235)
+			}
+		}
+		rl.DrawRectangleLinesEx(pane.Rect, thickness, borderColor)
+	}
+}
+
+func (app *App) Draw() {
+	rl.BeginDrawing()
+	// Limpa com Blank (alpha 0) para que UI e terminal controlem o próprio alpha sem duplicação
+	rl.ClearBackground(rl.Blank)
+
+	tiledMap := make(map[string]bool, len(app.groups))
+	for groupKey, group := range app.groups {
+		if group.tiled {
+			tiledMap[groupKey] = true
+		}
+	}
+
+	state := ui.DrawState{
+		Items:            app.buildSessionItems(),
+		ActivePaneID:     app.activePaneID,
+		Opacity:          app.opacity,
+		TiledGroups:      tiledMap,
+		RenamingGroupKey: app.renamingGroupKey,
+		RenameBuffer:     app.renameBuffer,
+	}
+
+	openedSettingsThisFrame := false
+	action := app.sessionUI.Draw(app.font, state)
+	if !app.settings.IsOpen {
+		if action.OpenSettings {
+			app.settings.Toggle()
+			openedSettingsThisFrame = true
+		}
+		if action.StartRenameKey != "" {
+			if group, ok := app.groups[action.StartRenameKey]; ok && group.isCustom {
+				app.renamingGroupKey = group.key
+				app.renameBuffer = group.customName
+			}
+		}
+		if action.ToggleTileGroup != "" {
+			app.toggleGroupTiling(action.ToggleTileGroup)
+		}
+		if action.NewCustomGroup {
+			app.createCustomGroup()
+		}
+		if action.NewSessionGroup != "" {
+			app.spawnInGroup(action.NewSessionGroup, false)
+		} else if action.NewSession {
+			if err := app.spawnPane("", "", false); err != nil {
+				log.Println("Erro ao criar sessao:", err)
+			}
+		}
+		if action.SelectedPaneID != 0 && action.SelectedPaneID != app.activePaneID {
+			app.focusPane(action.SelectedPaneID)
+		}
+		if action.ClosePaneID > 0 {
+			app.closePaneByID(action.ClosePaneID)
+		}
+	}
+
+	group := app.activeGroup()
+	termBounds := app.terminalBounds()
+	var paneLayouts []layout.PaneBounds
+	var gaps []layout.SplitGap
+	if group != nil {
+		paneLayouts, gaps = group.computeLayout(termBounds, app.cfg.PaneGap, app.activePaneID)
+	} else {
+		paneLayouts = []layout.PaneBounds{{PaneID: app.activePaneID, Rect: termBounds}}
+	}
+
+	paneDraws := make([]render.PaneDraw, 0, len(paneLayouts))
+	focusedRect := termBounds
+	for _, paneLayout := range paneLayouts {
+		pane := app.paneByID[paneLayout.PaneID]
+		if pane == nil || pane.instance == nil {
+			continue
+		}
+		if paneLayout.PaneID == app.activePaneID {
+			focusedRect = paneLayout.Rect
+		}
+		targetInst := pane.instance
+		paneDraws = append(paneDraws, render.PaneDraw{
+			Bounds: paneLayout.Rect,
+			Draw: func(offsetX, offsetY float32) {
+				targetInst.Draw(app.font, app.cfg.FontSize, app.charWidth, app.charHeight, offsetX, offsetY)
+			},
+		})
+	}
+
+	uniforms := app.buildFrameUniforms(app.activePane(), focusedRect, termBounds)
+	app.pipeline.RenderTerminalPanes(termBounds, paneDraws, uniforms)
+	app.drawPaneBorders(group, paneLayouts, gaps)
+
+	if app.settings.IsOpen && !openedSettingsThisFrame {
+		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.PaneGap, app.cfg.PaneBorderSize)
+		app.handleSettingsAction(cfgAction)
+	}
+
+	app.drawToast()
+
+	rl.EndDrawing()
+}
+
+func (app *App) drawToast() {
+	if app.toastText == "" || time.Now().After(app.toastUntil) {
+		return
+	}
+	const fontSize = float32(14)
+	size := rl.MeasureTextEx(app.font, app.toastText, fontSize, 0)
+	padX, padY := float32(12), float32(7)
+	boxW := size.X + padX*2
+	boxH := size.Y + padY*2
+	boxX := float32(rl.GetScreenWidth()) - boxW - 14
+	boxY := float32(12)
+
+	rect := rl.NewRectangle(boxX, boxY, boxW, boxH)
+	rl.DrawRectangleRounded(rect, 0.3, 6, rl.NewColor(26, 30, 40, 235))
+	rl.DrawRectangleRoundedLinesEx(rect, 0.3, 6, 1, rl.NewColor(97, 175, 239, 180))
+	rl.DrawTextEx(app.font, app.toastText, rl.NewVector2(boxX+padX, boxY+padY), fontSize, 0, rl.RayWhite)
+}
+
+func (app *App) Close() {
+	for _, pane := range app.panes {
+		pane.instance.Close()
+	}
+	app.pipeline.Close()
+}

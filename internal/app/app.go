@@ -8,8 +8,10 @@ import (
 	"gemtty/internal/session"
 	"gemtty/internal/terminal"
 	"gemtty/internal/ui"
+	"gemtty/internal/vault"
 	"log"
 	"math"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -25,14 +27,20 @@ type shaderPreset struct {
 }
 
 type App struct {
-	cfg        config.Config
-	font       rl.Font
-	charWidth  int
-	charHeight int
+	cfg             config.Config
+	font            rl.Font
+	reloadFont      func(int) rl.Font
+	defaultFontSize int
+	charWidth       int
+	charHeight      int
 
 	sessionUI ui.SessionUI
 	settings  *ui.SettingsModal
-	pipeline  *render.Pipeline
+	searchBar *ui.SearchBar
+	vault         *vault.Vault
+	vaultModal    *ui.VaultModal
+	vaultUnlockCh chan error
+	pipeline      *render.Pipeline
 
 	opacity       float32
 	shaderPresets []shaderPreset
@@ -47,6 +55,15 @@ type App struct {
 	nextPaneID         int
 	nextCustomGroupNum int
 	draggingSplit      *layout.Node
+	selectingPaneID    int
+	lastClickTime      time.Time
+	lastClickCol       int
+	lastClickRow       int
+	clickCount         int
+	mouseReportPaneID  int
+	mouseReportBtn     int
+	notifiedPwdPrompt  bool
+	shouldQuit         bool
 
 	renamingGroupKey string
 	renameBuffer     string
@@ -58,7 +75,7 @@ type App struct {
 	toastUntil time.Time
 }
 
-func New(cfg config.Config, font rl.Font) (*App, error) {
+func New(cfg config.Config, font rl.Font, reloadFont func(int) rl.Font) (*App, error) {
 	if _, err := config.EnsureShadersDir(); err != nil {
 		log.Println("Aviso: não foi possível criar diretório de shaders do usuário:", err)
 	}
@@ -87,13 +104,21 @@ func New(cfg config.Config, font rl.Font) (*App, error) {
 		}
 	}
 
+	vaultPath, _ := vault.DefaultPath()
+
 	application := &App{
 		cfg:                cfg,
 		font:               font,
+		reloadFont:         reloadFont,
+		defaultFontSize:    cfg.FontSize,
 		charWidth:          charWidth,
 		charHeight:         charHeight,
 		sessionUI:          ui.NewSessionUI(cfg.SessionUI),
 		settings:           ui.NewSettingsModal(),
+		searchBar:          ui.NewSearchBar(),
+		vault:              vault.New(vaultPath),
+		vaultModal:         ui.NewVaultModal(),
+		vaultUnlockCh:      make(chan error, 1),
 		pipeline:           pipeline,
 		opacity:            opacity,
 		shaderPresets:      presets,
@@ -163,6 +188,10 @@ func bgColorWithOpacity(opacity float32) rl.Color {
 	return rl.NewColor(base.R, base.G, base.B, uint8(math.Round(float64(opacity)*255)))
 }
 
+func (app *App) ShouldQuit() bool {
+	return app.shouldQuit
+}
+
 func (app *App) showToast(msg string) {
 	app.toastText = msg
 	app.toastUntil = time.Now().Add(2500 * time.Millisecond)
@@ -201,7 +230,7 @@ func (app *App) buildSessionItems() []ui.SessionItem {
 		}
 		items[idx] = ui.SessionItem{
 			ID:              pane.id,
-			Title:           fmt.Sprintf("%d. %s", idx+1, pane.instance.Session.Title()),
+			Title:           fmt.Sprintf("%d. %s", idx+1, pane.instance.Title()),
 			WorkingDir:      pane.instance.WorkingDir(),
 			CustomGroupID:   pane.customGroupID,
 			CustomGroupName: customName,
@@ -476,6 +505,74 @@ func (app *App) resetCursorAnimations() {
 	}
 }
 
+func (app *App) applyFontSize(newSize int) {
+	if app.reloadFont == nil {
+		return
+	}
+	if newSize < 10 {
+		newSize = 10
+	}
+	if newSize > 42 {
+		newSize = 42
+	}
+	if newSize == app.cfg.FontSize {
+		return
+	}
+	newFont := app.reloadFont(newSize)
+	rl.UnloadFont(app.font)
+	app.font = newFont
+	app.cfg.FontSize = newSize
+
+	glyphSize := rl.MeasureTextEx(app.font, "M", float32(newSize), 0)
+	if int(glyphSize.X) > 0 {
+		app.charWidth = int(glyphSize.X)
+	}
+	if int(glyphSize.Y) > 0 {
+		app.charHeight = int(glyphSize.Y)
+	}
+	app.resetCursorAnimations()
+	app.resizeAllPanes()
+	app.showToast(fmt.Sprintf("Fonte: %dpx", newSize))
+}
+
+func (app *App) adjustFontSize(delta int) {
+	app.applyFontSize(app.cfg.FontSize + delta)
+}
+
+func (app *App) resetFontSize() {
+	app.applyFontSize(app.defaultFontSize)
+}
+
+func (app *App) updateSearchHighlights(jumpToCurrent bool) {
+	focused := app.activePane()
+	if focused == nil || focused.instance == nil {
+		return
+	}
+	if !app.searchBar.Open || app.searchBar.Query == "" {
+		focused.instance.SetSearchHighlights(nil, 0)
+		app.searchBar.MatchCount = 0
+		app.searchBar.CurrentIdx = 0
+		return
+	}
+	matches := focused.instance.FindMatches(app.searchBar.Query)
+	app.searchBar.MatchCount = len(matches)
+	if len(matches) == 0 {
+		app.searchBar.CurrentIdx = 0
+		focused.instance.SetSearchHighlights(nil, 0)
+		return
+	}
+	if app.searchBar.CurrentIdx >= len(matches) {
+		app.searchBar.CurrentIdx = 0
+	}
+	if app.searchBar.CurrentIdx < 0 {
+		app.searchBar.CurrentIdx = len(matches) - 1
+	}
+	focused.instance.SetSearchHighlights(matches, app.searchBar.CurrentIdx)
+	if jumpToCurrent {
+		focused.instance.ScrollToAbsRow(matches[app.searchBar.CurrentIdx].AbsRow)
+	}
+}
+
 func (app *App) adjustOpacity(delta float32) {
 	app.opacity = clampOpacity(float32(math.Round(float64(app.opacity+delta)*20) / 20))
 	app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
@@ -652,17 +749,22 @@ func (app *App) handleGroupRenameInput() bool {
 	return true
 }
 
+func (app *App) mouseToCell(paneRect rl.Rectangle, mouse rl.Vector2) (int, int) {
+	col := int((mouse.X - (paneRect.X + 10)) / float32(app.charWidth))
+	row := int((mouse.Y - (paneRect.Y + 6)) / float32(app.charHeight))
+	return col, row
+}
+
 func (app *App) handlePaneMouseInteraction() bool {
 	group := app.activeGroup()
-	if group == nil || !group.tiled || group.zoomed || group.root == nil || group.root.IsLeaf() {
-		app.draggingSplit = nil
-		return false
-	}
-
 	mouse := rl.GetMousePosition()
 	termBounds := app.terminalBounds()
 
 	if app.draggingSplit != nil {
+		if group == nil || !group.tiled || group.zoomed || group.root == nil || group.root.IsLeaf() {
+			app.draggingSplit = nil
+			return false
+		}
 		if rl.IsMouseButtonDown(rl.MouseLeftButton) {
 			splitArea, found := layout.FindSplitArea(group.root, app.draggingSplit, termBounds, app.cfg.PaneGap)
 			if found && layout.SetSplitRatioFromPointer(layout.SplitGap{Node: app.draggingSplit, Axis: app.draggingSplit.Axis}, splitArea, mouse) {
@@ -673,20 +775,156 @@ func (app *App) handlePaneMouseInteraction() bool {
 		app.draggingSplit = nil
 	}
 
-	if !rl.IsMouseButtonPressed(rl.MouseLeftButton) || !rl.CheckCollisionPointRec(mouse, termBounds) {
+	var panes []layout.PaneBounds
+	var gaps []layout.SplitGap
+	if group != nil {
+		panes, gaps = group.computeLayout(termBounds, app.cfg.PaneGap, app.activePaneID)
+	} else if app.activePaneID != 0 {
+		panes = []layout.PaneBounds{{PaneID: app.activePaneID, Rect: termBounds}}
+	}
+
+	if app.selectingPaneID != 0 {
+		pane := app.paneByID[app.selectingPaneID]
+		if pane == nil || pane.instance == nil {
+			app.selectingPaneID = 0
+			return false
+		}
+		if rl.IsMouseButtonDown(rl.MouseLeftButton) {
+			for _, p := range panes {
+				if p.PaneID == app.selectingPaneID {
+					col, row := app.mouseToCell(p.Rect, mouse)
+					pane.instance.UpdateSelection(col, row)
+					break
+				}
+			}
+			return true
+		}
+		pane.instance.FinishSelection()
+		app.selectingPaneID = 0
+		return true
+	}
+
+	ctrlHeld := rl.IsKeyDown(rl.KeyLeftControl) || rl.IsKeyDown(rl.KeyRightControl)
+	shiftHeld := rl.IsKeyDown(rl.KeyLeftShift) || rl.IsKeyDown(rl.KeyRightShift)
+
+	if app.mouseReportPaneID != 0 {
+		pane := app.paneByID[app.mouseReportPaneID]
+		if pane != nil && pane.instance != nil && pane.instance.MouseReporting() {
+			for _, p := range panes {
+				if p.PaneID == app.mouseReportPaneID {
+					col, row := app.mouseToCell(p.Rect, mouse)
+					if rl.IsMouseButtonReleased(rl.MouseLeftButton) || rl.IsMouseButtonReleased(rl.MouseMiddleButton) || rl.IsMouseButtonReleased(rl.MouseRightButton) {
+						pane.instance.SendMouseSGR(app.mouseReportBtn, col, row, true)
+						app.mouseReportPaneID = 0
+						return true
+					}
+					return true
+				}
+			}
+		}
+		app.mouseReportPaneID = 0
+	}
+
+	if wheel := rl.GetMouseWheelMove(); wheel != 0 && rl.CheckCollisionPointRec(mouse, termBounds) {
+		for _, pane := range panes {
+			if rl.CheckCollisionPointRec(mouse, pane.Rect) {
+				if target := app.paneByID[pane.PaneID]; target != nil && target.instance != nil {
+					if target.instance.MouseReporting() && !shiftHeld {
+						col, row := app.mouseToCell(pane.Rect, mouse)
+						btn := 64
+						if wheel < 0 {
+							btn = 65
+						}
+						target.instance.SendMouseSGR(btn, col, row, false)
+					} else {
+						target.instance.ScrollLines(int(wheel * 3))
+					}
+				}
+				return true
+			}
+		}
+	}
+
+	if ctrlHeld && !shiftHeld && rl.CheckCollisionPointRec(mouse, termBounds) {
+		for _, pane := range panes {
+			if rl.CheckCollisionPointRec(mouse, pane.Rect) {
+				if target := app.paneByID[pane.PaneID]; target != nil && target.instance != nil {
+					col, row := app.mouseToCell(pane.Rect, mouse)
+					if url, sCol, eCol := target.instance.URLAt(col, row); url != "" {
+						target.instance.SetHoverLink(row, sCol, eCol)
+					} else {
+						target.instance.ClearHoverLink()
+					}
+				}
+			}
+		}
+	} else {
+		for _, p := range app.panes {
+			if p.instance != nil {
+				p.instance.ClearHoverLink()
+			}
+		}
+	}
+
+	if !rl.IsMouseButtonPressed(rl.MouseLeftButton) && !rl.IsMouseButtonPressed(rl.MouseMiddleButton) && !rl.IsMouseButtonPressed(rl.MouseRightButton) {
+		return false
+	}
+	if !rl.CheckCollisionPointRec(mouse, termBounds) {
 		return false
 	}
 
-	panes, gaps := group.computeLayout(termBounds, app.cfg.PaneGap, app.activePaneID)
-	for _, gap := range gaps {
-		if rl.CheckCollisionPointRec(mouse, gap.Rect) {
-			app.draggingSplit = gap.Node
-			return true
+	if group != nil && group.tiled && !group.zoomed && rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+		for _, gap := range gaps {
+			if rl.CheckCollisionPointRec(mouse, gap.Rect) {
+				app.draggingSplit = gap.Node
+				return true
+			}
 		}
 	}
+
 	for _, pane := range panes {
 		if rl.CheckCollisionPointRec(mouse, pane.Rect) {
 			app.focusPane(pane.PaneID)
+			target := app.paneByID[pane.PaneID]
+			if target == nil || target.instance == nil {
+				return false
+			}
+			col, row := app.mouseToCell(pane.Rect, mouse)
+
+			if ctrlHeld && !shiftHeld && rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+				if url, _, _ := target.instance.URLAt(col, row); url != "" {
+					_ = exec.Command("xdg-open", url).Start()
+					return true
+				}
+			}
+
+			if target.instance.MouseReporting() && !shiftHeld {
+				btn := 0
+				if rl.IsMouseButtonPressed(rl.MouseMiddleButton) {
+					btn = 1
+				} else if rl.IsMouseButtonPressed(rl.MouseRightButton) {
+					btn = 2
+				}
+				target.instance.SendMouseSGR(btn, col, row, false)
+				app.mouseReportPaneID = pane.PaneID
+				app.mouseReportBtn = btn
+				return true
+			}
+
+			if !rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+				return false
+			}
+			now := time.Now()
+			if now.Sub(app.lastClickTime) <= 400*time.Millisecond && col == app.lastClickCol && row == app.lastClickRow {
+				app.clickCount++
+			} else {
+				app.clickCount = 1
+			}
+			app.lastClickTime = now
+			app.lastClickCol = col
+			app.lastClickRow = row
+			target.instance.StartSelection(col, row, app.clickCount)
+			app.selectingPaneID = pane.PaneID
 			return false
 		}
 	}
@@ -795,7 +1033,73 @@ func pressedDirectionKey() (layout.Direction, bool) {
 	}
 }
 
+func (app *App) handleVaultAction(act ui.VaultAction) {
+	if act.UnlockMaster != "" && !app.vaultModal.Busy {
+		app.vaultModal.Busy = true
+		app.vaultModal.ErrorMsg = ""
+		pwd := act.UnlockMaster
+		go func() {
+			app.vaultUnlockCh <- app.vault.Unlock(pwd)
+		}()
+	}
+	if act.SaveEntry != nil {
+		if err := app.vault.Upsert(*act.SaveEntry); err != nil {
+			app.vaultModal.ErrorMsg = err.Error()
+		} else {
+			app.showToast("Perfil salvo: " + act.SaveEntry.Name)
+		}
+	}
+	if act.DeleteName != "" {
+		if err := app.vault.Delete(act.DeleteName); err != nil {
+			app.showToast("Erro ao remover: " + err.Error())
+		}
+	}
+	if act.LockVault {
+		app.vault.Lock()
+		app.showToast("Cofre trancado")
+	}
+	if act.FillEntry != nil {
+		if focused := app.activePane(); focused != nil && focused.instance != nil && focused.instance.Session != nil {
+			payload := act.FillEntry.Secret
+			if act.FillEntry.SendEnter {
+				payload += "\r"
+			}
+			_, _ = focused.instance.Session.Write([]byte(payload))
+			focused.instance.ClearPasswordPrompt()
+			app.notifiedPwdPrompt = false
+		}
+		app.vaultModal.Open = false
+	}
+}
+
 func (app *App) Update() {
+	select {
+	case err := <-app.vaultUnlockCh:
+		app.vaultModal.Busy = false
+		if err != nil {
+			app.vaultModal.ErrorMsg = err.Error()
+		} else {
+			app.vaultModal.ErrorMsg = ""
+		}
+	default:
+	}
+
+	var exitedIDs []int
+	for _, pane := range app.panes {
+		if pane.instance != nil && pane.instance.Exited() {
+			exitedIDs = append(exitedIDs, pane.id)
+		}
+	}
+	if len(exitedIDs) > 0 {
+		if len(app.panes)-len(exitedIDs) <= 0 {
+			app.shouldQuit = true
+			return
+		}
+		for _, id := range exitedIDs {
+			app.closePaneByID(id)
+		}
+	}
+
 	currWinW := rl.GetRenderWidth()
 	currWinH := rl.GetRenderHeight()
 	windowChanged := (currWinW != app.lastWinW) || (currWinH != app.lastWinH)
@@ -837,11 +1141,64 @@ func (app *App) Update() {
 			app.settings.IsOpen = false
 		}
 		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyP) {
+		app.vaultModal.Toggle()
+		uiShortcutUsed = true
+	} else if app.vaultModal.Open {
+		act := app.vaultModal.HandleInput(app.vault.IsUnlocked(), app.vault.Entries())
+		app.handleVaultAction(act)
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyF) {
+		app.searchBar.Toggle()
+		app.updateSearchHighlights(true)
+		uiShortcutUsed = true
+	} else if app.searchBar.Open {
+		act := app.searchBar.HandleInput()
+		if act.Closed {
+			app.updateSearchHighlights(false)
+		} else if act.QueryChanged {
+			app.searchBar.CurrentIdx = 0
+			app.updateSearchHighlights(true)
+		} else if act.Next && app.searchBar.MatchCount > 0 {
+			app.searchBar.CurrentIdx = (app.searchBar.CurrentIdx + 1) % app.searchBar.MatchCount
+			app.updateSearchHighlights(true)
+		} else if act.Prev && app.searchBar.MatchCount > 0 {
+			app.searchBar.CurrentIdx = (app.searchBar.CurrentIdx - 1 + app.searchBar.MatchCount) % app.searchBar.MatchCount
+			app.updateSearchHighlights(true)
+		}
+		uiShortcutUsed = true
+	} else if ctrlHeld && !shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyEqual) || rl.IsKeyPressed(rl.KeyKpAdd)) {
+		app.adjustFontSize(2)
+		uiShortcutUsed = true
+	} else if ctrlHeld && !shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyMinus) || rl.IsKeyPressed(rl.KeyKpSubtract)) {
+		app.adjustFontSize(-2)
+		uiShortcutUsed = true
+	} else if ctrlHeld && !shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyZero) || rl.IsKeyPressed(rl.KeyKp0)) {
+		app.resetFontSize()
+		uiShortcutUsed = true
+	} else if !ctrlHeld && shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyPageUp) || rl.IsKeyPressedRepeat(rl.KeyPageUp)) {
+		if focused := app.activePane(); focused != nil && focused.instance != nil {
+			focused.instance.ScrollLines(max(1, focused.instance.Rows/2))
+		}
+		uiShortcutUsed = true
+	} else if !ctrlHeld && shiftHeld && !altHeld && (rl.IsKeyPressed(rl.KeyPageDown) || rl.IsKeyPressedRepeat(rl.KeyPageDown)) {
+		if focused := app.activePane(); focused != nil && focused.instance != nil {
+			focused.instance.ScrollLines(-max(1, focused.instance.Rows/2))
+		}
+		uiShortcutUsed = true
 	} else if app.handleTilingShortcuts(ctrlHeld, shiftHeld, altHeld) {
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyT) {
 		if err := app.spawnPane("", "", false); err != nil {
 			log.Println("Erro ao criar sessao:", err)
+		}
+		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyC) {
+		if focused := app.activePane(); focused != nil && focused.instance != nil {
+			if text := focused.instance.SelectedText(); text != "" {
+				rl.SetClipboardText(text)
+				app.showToast("Copiado")
+			}
 		}
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyW) {
@@ -885,13 +1242,29 @@ func (app *App) Update() {
 		}
 	}
 
-	if !uiShortcutUsed && !app.settings.IsOpen {
+	if focused := app.activePane(); focused != nil && focused.instance != nil {
+		if focused.instance.PasswordPromptActive() {
+			if !app.notifiedPwdPrompt && !app.settings.IsOpen {
+				if !app.vaultModal.Open {
+					app.vaultModal.Toggle()
+				}
+				app.notifiedPwdPrompt = true
+			}
+		} else {
+			app.notifiedPwdPrompt = false
+		}
+	}
+
+	if !uiShortcutUsed && !app.settings.IsOpen && !app.vaultModal.Open {
 		focused := app.activePane()
 		if focused != nil && focused.instance != nil {
 			focused.instance.VT.Lock()
 			appCursor := focused.instance.VT.Mode()&vt10x.ModeAppCursor != 0
 			focused.instance.VT.Unlock()
-			terminal.HandleInput(focused.instance.Session, appCursor)
+			if terminal.HandleInput(focused.instance.Session, appCursor, focused.instance.BracketedPaste()) {
+				focused.instance.ResetScroll()
+				focused.instance.ClearPasswordPrompt()
+			}
 		}
 	}
 }
@@ -1067,6 +1440,12 @@ func (app *App) Draw() {
 			focusedRect = paneLayout.Rect
 		}
 		targetInst := pane.instance
+		isFocused := paneLayout.PaneID == app.activePaneID
+		targetInst.SetCursorConfig(terminal.CursorConfig{
+			Style:   app.cfg.CursorStyle,
+			Blink:   app.cfg.IsCursorBlink(),
+			Focused: isFocused,
+		})
 		paneDraws = append(paneDraws, render.PaneDraw{
 			Bounds: paneLayout.Rect,
 			Draw: func(offsetX, offsetY float32) {
@@ -1079,10 +1458,18 @@ func (app *App) Draw() {
 	app.pipeline.RenderTerminalPanes(termBounds, paneDraws, uniforms)
 	app.drawPaneBorders(group, paneLayouts, gaps)
 
+	render.BeginOverlayBlend()
+	app.searchBar.Draw(app.font, focusedRect)
+
 	if app.settings.IsOpen && !openedSettingsThisFrame {
 		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.PaneGap, app.cfg.PaneBorderSize)
 		app.handleSettingsAction(cfgAction)
 	}
+	if app.vaultModal.Open {
+		vAct := app.vaultModal.Draw(app.font, app.vault.Exists(), app.vault.IsUnlocked(), app.vault.Entries())
+		app.handleVaultAction(vAct)
+	}
+	rl.EndBlendMode()
 
 	app.drawToast()
 

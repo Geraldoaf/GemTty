@@ -16,6 +16,8 @@ type Config struct {
 	SessionUI         string                    `json:"session_ui"`
 	PaneGap           float32                   `json:"pane_gap"`
 	PaneBorderSize    float32                   `json:"pane_border_size"`
+	CursorStyle       string                    `json:"cursor_style"`
+	CursorBlink       *bool                     `json:"cursor_blink,omitempty"`
 	Shaders           []string                  `json:"shaders"`
 	ShaderParams      map[string]map[string]any `json:"shader_params"`
 }
@@ -153,6 +155,22 @@ func ClampPaneBorderSize(size float32) float32 {
 	return size
 }
 
+func NormalizeCursorStyle(style string) string {
+	switch strings.ToLower(strings.TrimSpace(style)) {
+	case "block", "bar", "underline":
+		return strings.ToLower(strings.TrimSpace(style))
+	default:
+		return "block"
+	}
+}
+
+func (c Config) IsCursorBlink() bool {
+	if c.CursorBlink == nil {
+		return true
+	}
+	return *c.CursorBlink
+}
+
 // NormalizeSessionUI garante um modo de UI válido ("sidebar", "topbar" ou "none").
 func NormalizeSessionUI(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
@@ -204,6 +222,7 @@ func Load() Config {
 		cfg.Shell = os.Getenv("SHELL")
 	}
 	cfg.SessionUI = NormalizeSessionUI(cfg.SessionUI)
+	cfg.CursorStyle = NormalizeCursorStyle(cfg.CursorStyle)
 	cfg.PaneGap = ClampPaneGap(cfg.PaneGap)
 	cfg.PaneBorderSize = ClampPaneBorderSize(cfg.PaneBorderSize)
 
@@ -230,6 +249,7 @@ func Save(cfg Config) error {
 		return err
 	}
 	cfg.SessionUI = NormalizeSessionUI(cfg.SessionUI)
+	cfg.CursorStyle = NormalizeCursorStyle(cfg.CursorStyle)
 	cfg.PaneGap = ClampPaneGap(cfg.PaneGap)
 	cfg.PaneBorderSize = ClampPaneBorderSize(cfg.PaneBorderSize)
 	data, err := json.MarshalIndent(cfg, "", "  ")

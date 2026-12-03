@@ -5,8 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/creack/pty"
 )
@@ -19,9 +22,11 @@ type localSession struct {
 	name       string
 	initialDir string
 
-	dirMu       sync.Mutex
-	cachedDir   string
-	lastDirRead time.Time
+	dirMu        sync.Mutex
+	cachedDir    string
+	lastDirRead  time.Time
+	cachedProc   string
+	lastProcRead time.Time
 }
 
 func newLocalSession(rows, cols int, shell, workDir string) (*localSession, error) {
@@ -75,7 +80,33 @@ func newLocalSession(rows, cols int, shell, workDir string) (*localSession, erro
 
 func (session *localSession) Read(buf []byte) (int, error)  { return session.ptmx.Read(buf) }
 func (session *localSession) Write(buf []byte) (int, error) { return session.ptmx.Write(buf) }
-func (session *localSession) Title() string                 { return session.name }
+func (session *localSession) Title() string { return session.name }
+
+func (session *localSession) ForegroundProcess() string {
+	session.dirMu.Lock()
+	defer session.dirMu.Unlock()
+
+	if time.Since(session.lastProcRead) < cwdProbeInterval {
+		return session.cachedProc
+	}
+	session.lastProcRead = time.Now()
+	session.cachedProc = ""
+
+	if session.ptmx == nil || session.cmd == nil || session.cmd.Process == nil {
+		return ""
+	}
+	var pgrp int32
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, session.ptmx.Fd(), syscall.TIOCGPGRP, uintptr(unsafe.Pointer(&pgrp)))
+	if errno != 0 || pgrp <= 0 || int(pgrp) == session.cmd.Process.Pid {
+		return ""
+	}
+	comm, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pgrp))
+	if err != nil {
+		return ""
+	}
+	session.cachedProc = strings.TrimSpace(string(comm))
+	return session.cachedProc
+}
 
 func (session *localSession) WorkingDir() string {
 	session.dirMu.Lock()

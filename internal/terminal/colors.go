@@ -6,11 +6,29 @@ import (
 )
 
 var (
-	DefaultFGColor = rl.NewColor(220, 225, 235, 255)
-	DefaultBGColor = rl.NewColor(18, 20, 26, 255)
+	DefaultFGColor = rl.NewColor(242, 239, 234, 255)
+	DefaultBGColor = rl.NewColor(15, 13, 14, 255)
+	CursorColor    = rl.NewColor(245, 197, 66, 185)
+	SelectionColor = rl.NewColor(245, 197, 66, 65)
 )
 
 var xtermCubeLevels = [6]uint8{0, 95, 135, 175, 215, 255}
+
+var defaultANSIPalette = ansiPalette
+
+func SetANSIColor(idx int, c rl.Color) {
+	if idx >= 0 && idx < len(ansiPalette) {
+		ansiPalette[idx] = c
+	}
+}
+
+func ResetANSIPalette() {
+	ansiPalette = defaultANSIPalette
+}
+
+func GetANSIPalette() [16]rl.Color {
+	return ansiPalette
+}
 
 var ansiPalette = [16]rl.Color{
 	rl.NewColor(30, 34, 42, 255),    // 0: Black

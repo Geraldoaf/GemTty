@@ -79,33 +79,30 @@ func (s *SearchBar) Draw(font rl.Font, bounds rl.Rectangle) {
 		return
 	}
 
-	const barW = float32(310)
-	const barH = float32(34)
-	x := bounds.X + bounds.Width - barW - 14
+	const barW = float32(320)
+	const barH = float32(38)
+	x := bounds.X + bounds.Width - barW - 16
 	if x < bounds.X+8 {
 		x = bounds.X + 8
 	}
-	y := bounds.Y + 10
+	y := bounds.Y + 12
 	rect := rl.NewRectangle(x, y, barW, barH)
 
-	rl.DrawRectangleRounded(rect, 0.2, 6, rl.NewColor(24, 28, 36, 235))
-	rl.DrawRectangleRoundedLinesEx(rect, 0.2, 6, 1.5, rl.NewColor(97, 175, 239, 200))
+	DrawCard(rect, 0.35)
+	DrawInputBox(font, rl.NewRectangle(x+4, y+4, barW-74, barH-8), s.Query, "Buscar...", true, false)
 
-	displayText := s.Query
-	if displayText == "" {
-		displayText = "Buscar..."
-		rl.DrawTextEx(font, displayText, rl.NewVector2(x+10, y+8), 15, 0, rl.NewColor(120, 128, 145, 220))
-	} else {
-		rl.DrawTextEx(font, displayText, rl.NewVector2(x+10, y+8), 15, 0, rl.NewColor(225, 230, 240, 255))
-	}
-
-	var status string
 	if s.Query != "" {
-		if s.MatchCount == 0 {
-			status = "0/0"
-		} else {
+		status := "0/0"
+		badgeCol := Theme.Surface1
+		textCol := Theme.TextMuted
+		if s.MatchCount > 0 {
 			status = fmt.Sprintf("%d/%d", s.CurrentIdx+1, s.MatchCount)
+			badgeCol = Theme.AccentSoft
+			textCol = Theme.Accent
 		}
-		rl.DrawTextEx(font, status, rl.NewVector2(x+barW-58, y+9), 14, 0, rl.NewColor(171, 178, 191, 230))
+		badge := rl.NewRectangle(x+barW-64, y+7, 56, barH-14)
+		rl.DrawRectangleRounded(badge, 0.35, 6, badgeCol)
+		sz := rl.MeasureTextEx(font, status, 13, 0)
+		rl.DrawTextEx(font, status, rl.NewVector2(badge.X+(badge.Width-sz.X)/2, badge.Y+(badge.Height-sz.Y)/2), 13, 0, textCol)
 	}
 }

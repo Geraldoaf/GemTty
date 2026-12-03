@@ -8,6 +8,7 @@ type SessionItem struct {
 	WorkingDir      string
 	CustomGroupID   string
 	CustomGroupName string
+	IsBusy          bool
 }
 
 type DrawState struct {
@@ -28,6 +29,8 @@ type UIAction struct {
 	StartRenameKey  string
 	ClosePaneID     int
 	OpenSettings    bool
+	MovePaneID      int
+	MoveToGroupKey  string
 }
 
 type SessionUI interface {

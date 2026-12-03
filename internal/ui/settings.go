@@ -2,23 +2,34 @@ package ui
 
 import (
 	"fmt"
+	"gemtty/internal/config"
 	"math"
+	"strconv"
+	"strings"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 type SettingsAction struct {
-	Close        bool
-	SetSessionUI string
-	OpacityDelta float32
-	ShaderStep   int
-	GapDelta     float32
-	BorderDelta  float32
-	SaveConfig   bool
+	Close           bool
+	SetSessionUI    string
+	OpacityDelta    float32
+	ShaderStep      int
+	ThemeStep       int
+	GapDelta        float32
+	BorderDelta     float32
+	SaveConfig      bool
+	ApplyColors     *config.ColorOverrides
+	SaveCustomTheme string
 }
 
 type SettingsModal struct {
-	IsOpen bool
+	IsOpen         bool
+	ActiveTab      int // 0 = Geral, 1 = Cores & Temas
+	EditingField   string
+	HexInput       string
+	ThemeNameInput string
+	SelectedANSI   int
 }
 
 func NewSettingsModal() *SettingsModal {
@@ -27,9 +38,83 @@ func NewSettingsModal() *SettingsModal {
 
 func (modal *SettingsModal) Toggle() {
 	modal.IsOpen = !modal.IsOpen
+	if !modal.IsOpen {
+		modal.EditingField = ""
+	}
 }
 
-func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32, shaderSummary string, paneGap, paneBorder float32) SettingsAction {
+func (modal *SettingsModal) HandleInput() SettingsAction {
+	var action SettingsAction
+	if !modal.IsOpen || modal.ActiveTab != 1 || modal.EditingField == "" {
+		return action
+	}
+
+	if rl.IsKeyPressed(rl.KeyEscape) {
+		modal.EditingField = ""
+		return action
+	}
+
+	if modal.EditingField == "theme_name" {
+		readTypedChars(&modal.ThemeNameInput)
+		if rl.IsKeyPressed(rl.KeyBackspace) || rl.IsKeyPressedRepeat(rl.KeyBackspace) {
+			modal.ThemeNameInput = popLastRune(modal.ThemeNameInput)
+		}
+		if rl.IsKeyPressed(rl.KeyEnter) || rl.IsKeyPressed(rl.KeyKpEnter) {
+			if name := strings.TrimSpace(modal.ThemeNameInput); name != "" {
+				action.SaveCustomTheme = name
+				modal.ThemeNameInput = ""
+				modal.EditingField = ""
+			}
+		}
+		return action
+	}
+
+	changed := false
+	for key := rl.GetCharPressed(); key > 0; key = rl.GetCharPressed() {
+		ch := rune(key)
+		if ch == '#' || (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F') {
+			if len(modal.HexInput) < 7 {
+				modal.HexInput += strings.ToUpper(string(ch))
+				changed = true
+			}
+		}
+	}
+	if rl.IsKeyPressed(rl.KeyBackspace) || rl.IsKeyPressedRepeat(rl.KeyBackspace) {
+		if len(modal.HexInput) > 0 {
+			modal.HexInput = popLastRune(modal.HexInput)
+			changed = true
+		}
+	}
+
+	if changed {
+		if _, ok := ParseHexColor(modal.HexInput); ok {
+			ov := CurrentColorOverrides()
+			switch modal.EditingField {
+			case "bg":
+				ov.Background = modal.HexInput
+			case "fg":
+				ov.Foreground = modal.HexInput
+			case "sidebar":
+				ov.Sidebar = modal.HexInput
+			case "accent":
+				ov.Accent = modal.HexInput
+			case "cursor":
+				ov.Cursor = modal.HexInput
+			default:
+				if strings.HasPrefix(modal.EditingField, "ansi:") {
+					if idx, err := strconv.Atoi(strings.TrimPrefix(modal.EditingField, "ansi:")); err == nil && idx >= 0 && idx < len(ov.ANSI) {
+						ov.ANSI[idx] = modal.HexInput
+					}
+				}
+			}
+			action.ApplyColors = &ov
+		}
+	}
+
+	return action
+}
+
+func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32, shaderSummary, themeName string, paneGap, paneBorder float32) SettingsAction {
 	var action SettingsAction
 	if !modal.IsOpen {
 		return action
@@ -39,32 +124,152 @@ func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32
 	screenHeight := float32(rl.GetScreenHeight())
 	mouse := rl.GetMousePosition()
 
-	rl.DrawRectangle(0, 0, int32(screenWidth), int32(screenHeight), rl.NewColor(0, 0, 0, 140))
+	rl.DrawRectangle(0, 0, int32(screenWidth), int32(screenHeight), rl.NewColor(10, 10, 16, 160))
 
-	boxWidth, boxHeight := float32(440), float32(372)
+	boxWidth, boxHeight := float32(490), float32(470)
 	boxRect := rl.NewRectangle((screenWidth-boxWidth)/2, (screenHeight-boxHeight)/2, boxWidth, boxHeight)
-	rl.DrawRectangleRounded(boxRect, 0.06, 8, rl.NewColor(24, 27, 36, 248))
-	rl.DrawRectangleRoundedLinesEx(boxRect, 0.06, 8, 1.5, rl.NewColor(97, 175, 239, 200))
+	DrawCard(boxRect, 0.06)
 
 	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && !rl.CheckCollisionPointRec(mouse, boxRect) {
 		action.Close = true
 		return action
 	}
 
-	rl.DrawTextEx(font, "Configuracoes (Ctrl+,)", rl.NewVector2(boxRect.X+20, boxRect.Y+18), 18, 0, rl.RayWhite)
+	rl.DrawTextEx(font, "Configuracoes (Ctrl+,)", rl.NewVector2(boxRect.X+24, boxRect.Y+18), 19, 0, Theme.TextPrimary)
 
-	drawSessionUISection(font, boxRect, currentUI, mouse, &action)
-	drawOpacitySection(font, boxRect, opacity, mouse, &action)
-	drawShaderSection(font, boxRect, shaderSummary, mouse, &action)
-	drawPaneGapSection(font, boxRect, paneGap, mouse, &action)
-	drawPaneBorderSection(font, boxRect, paneBorder, mouse, &action)
-	drawSettingsFooter(font, boxRect, mouse, &action)
+	tab0 := rl.NewRectangle(boxRect.X+24, boxRect.Y+48, 100, 28)
+	tab1 := rl.NewRectangle(boxRect.X+132, boxRect.Y+48, 140, 28)
+	if DrawButton(font, tab0, "Geral", modal.ActiveTab == 0, rl.CheckCollisionPointRec(mouse, tab0)) {
+		modal.ActiveTab = 0
+		modal.EditingField = ""
+	}
+	if DrawButton(font, tab1, "Cores & Temas", modal.ActiveTab == 1, rl.CheckCollisionPointRec(mouse, tab1)) {
+		modal.ActiveTab = 1
+		modal.EditingField = ""
+	}
+
+	if modal.ActiveTab == 0 {
+		drawSessionUISection(font, boxRect, currentUI, mouse, &action)
+		drawOpacitySection(font, boxRect, opacity, mouse, &action)
+		drawShaderSection(font, boxRect, shaderSummary, mouse, &action)
+		drawPaneGapSection(font, boxRect, paneGap, mouse, &action)
+		drawPaneBorderSection(font, boxRect, paneBorder, mouse, &action)
+		drawSettingsFooter(font, boxRect, mouse, &action)
+	} else {
+		modal.drawColorsTab(font, boxRect, themeName, mouse, &action)
+	}
 
 	return action
 }
 
+func (modal *SettingsModal) drawColorsTab(font rl.Font, boxRect rl.Rectangle, themeName string, mouse rl.Vector2, action *SettingsAction) {
+	pad := float32(24)
+	y := boxRect.Y + 90
+	rl.DrawTextEx(font, "Tema: "+themeName, rl.NewVector2(boxRect.X+pad, y+6), 14, 0, Theme.TextPrimary)
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-pad-150, y, 70, 28), "< Ant", false, mouse) {
+		action.ThemeStep = -1
+		modal.EditingField = ""
+	}
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-pad-70, y, 70, 28), "Prox >", false, mouse) {
+		action.ThemeStep = 1
+		modal.EditingField = ""
+	}
+
+	ov := CurrentColorOverrides()
+	fields := []struct {
+		id    string
+		label string
+		hex   string
+	}{
+		{"bg", "Fundo", ov.Background},
+		{"fg", "Texto", ov.Foreground},
+		{"sidebar", "Sidebar", ov.Sidebar},
+		{"accent", "Destaque", ov.Accent},
+		{"cursor", "Cursor", ov.Cursor},
+	}
+
+	y += 40
+	for _, f := range fields {
+		rl.DrawTextEx(font, f.label, rl.NewVector2(boxRect.X+pad, y+6), 13, 0, Theme.TextMuted)
+		sw := rl.NewRectangle(boxRect.X+130, y+2, 24, 24)
+		if c, ok := ParseHexColor(f.hex); ok {
+			rl.DrawRectangleRounded(sw, 0.3, 4, c)
+			rl.DrawRectangleRoundedLinesEx(sw, 0.3, 4, 1, Theme.BorderSubtle)
+		}
+		inp := rl.NewRectangle(boxRect.X+164, y, 120, 28)
+		focused := modal.EditingField == f.id
+		val := f.hex
+		if focused {
+			val = modal.HexInput
+		}
+		DrawInputBox(font, inp, val, "#RRGGBB", focused, false)
+		if rl.IsMouseButtonPressed(rl.MouseLeftButton) && (rl.CheckCollisionPointRec(mouse, inp) || rl.CheckCollisionPointRec(mouse, sw)) {
+			modal.EditingField = f.id
+			modal.HexInput = f.hex
+		}
+		y += 34
+	}
+
+	y += 6
+	rl.DrawTextEx(font, "Paleta ANSI (0-15):", rl.NewVector2(boxRect.X+pad, y), 13, 0, Theme.TextMuted)
+	y += 20
+	for i := 0; i < 16; i++ {
+		col := i % 8
+		row := i / 8
+		sw := rl.NewRectangle(boxRect.X+pad+float32(col)*28, y+float32(row)*26, 22, 20)
+		if c, ok := ParseHexColor(ov.ANSI[i]); ok {
+			rl.DrawRectangleRounded(sw, 0.25, 4, c)
+		}
+		if modal.SelectedANSI == i {
+			rl.DrawRectangleRoundedLinesEx(sw, 0.25, 4, 1.5, Theme.Accent)
+		} else {
+			rl.DrawRectangleRoundedLinesEx(sw, 0.25, 4, 1, Theme.BorderSubtle)
+		}
+		if rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, sw) {
+			modal.SelectedANSI = i
+			modal.EditingField = fmt.Sprintf("ansi:%d", i)
+			modal.HexInput = ov.ANSI[i]
+		}
+	}
+
+	ansiFieldID := fmt.Sprintf("ansi:%d", modal.SelectedANSI)
+	ansiInp := rl.NewRectangle(boxRect.X+pad+8*28+10, y+10, 120, 28)
+	ansiFocused := modal.EditingField == ansiFieldID
+	ansiVal := ov.ANSI[modal.SelectedANSI]
+	if ansiFocused {
+		ansiVal = modal.HexInput
+	}
+	DrawInputBox(font, ansiInp, ansiVal, "#RRGGBB", ansiFocused, false)
+	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, ansiInp) {
+		modal.EditingField = ansiFieldID
+		modal.HexInput = ov.ANSI[modal.SelectedANSI]
+	}
+
+	footerY := boxRect.Y + boxRect.Height - 48
+	nameRect := rl.NewRectangle(boxRect.X+pad, footerY, 210, 32)
+	DrawInputBox(font, nameRect, modal.ThemeNameInput, "Nome do novo tema...", modal.EditingField == "theme_name", false)
+	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, nameRect) {
+		modal.EditingField = "theme_name"
+	}
+
+	saveThemeBtn := rl.NewRectangle(boxRect.X+pad+220, footerY, 110, 32)
+	if DrawButton(font, saveThemeBtn, "Salvar Tema", true, rl.CheckCollisionPointRec(mouse, saveThemeBtn)) {
+		if name := strings.TrimSpace(modal.ThemeNameInput); name != "" {
+			action.SaveCustomTheme = name
+			modal.ThemeNameInput = ""
+			modal.EditingField = ""
+		}
+	}
+
+	saveCfgBtn := rl.NewRectangle(boxRect.X+boxRect.Width-pad-104, footerY, 104, 32)
+	if DrawButton(font, saveCfgBtn, "Salvar Cfg", false, rl.CheckCollisionPointRec(mouse, saveCfgBtn)) {
+		action.SaveConfig = true
+	}
+}
+
 func drawSessionUISection(font rl.Font, boxRect rl.Rectangle, currentUI string, mouse rl.Vector2, action *SettingsAction) {
-	rl.DrawTextEx(font, "Layout de sessoes:", rl.NewVector2(boxRect.X+20, boxRect.Y+58), 14, 0, rl.LightGray)
+	y := boxRect.Y + 92
+	rl.DrawTextEx(font, "Layout de sessoes:", rl.NewVector2(boxRect.X+24, y), 14, 0, Theme.TextMuted)
 
 	modes := [3]struct {
 		id    string
@@ -75,24 +280,24 @@ func drawSessionUISection(font rl.Font, boxRect rl.Rectangle, currentUI string, 
 		{"none", "Oculto"},
 	}
 
-	posX := boxRect.X + 20
+	posX := boxRect.X + 24
 	for _, mode := range modes {
-		btnRect := rl.NewRectangle(posX, boxRect.Y+82, 126, 32)
+		btnRect := rl.NewRectangle(posX, boxRect.Y+116, 136, 32)
 		if drawOptionButton(font, btnRect, mode.label, currentUI == mode.id, mouse) {
 			action.SetSessionUI = mode.id
 		}
-		posX += 137
+		posX += 148
 	}
 }
 
 func drawOpacitySection(font rl.Font, boxRect rl.Rectangle, opacity float32, mouse rl.Vector2, action *SettingsAction) {
 	label := fmt.Sprintf("Opacidade: %d%%", int(math.Round(float64(opacity)*100)))
-	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+20, boxRect.Y+134), 14, 0, rl.LightGray)
+	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+24, boxRect.Y+178), 14, 0, Theme.TextPrimary)
 
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+270, boxRect.Y+128, 70, 28), "- 5%", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-174, boxRect.Y+172, 70, 28), "- 5%", false, mouse) {
 		action.OpacityDelta = -0.05
 	}
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+350, boxRect.Y+128, 70, 28), "+ 5%", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-94, boxRect.Y+172, 70, 28), "+ 5%", false, mouse) {
 		action.OpacityDelta = 0.05
 	}
 }
@@ -102,58 +307,50 @@ func drawShaderSection(font rl.Font, boxRect rl.Rectangle, shaderSummary string,
 	if len(dispShader) > 20 {
 		dispShader = dispShader[:17] + "..."
 	}
-	rl.DrawTextEx(font, "Shader: "+dispShader, rl.NewVector2(boxRect.X+20, boxRect.Y+178), 14, 0, rl.LightGray)
+	rl.DrawTextEx(font, "Shader: "+dispShader, rl.NewVector2(boxRect.X+24, boxRect.Y+222), 14, 0, Theme.TextPrimary)
 
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+270, boxRect.Y+172, 70, 28), "< Ant", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-174, boxRect.Y+216, 70, 28), "< Ant", false, mouse) {
 		action.ShaderStep = -1
 	}
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+350, boxRect.Y+172, 70, 28), "Prox >", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-94, boxRect.Y+216, 70, 28), "Prox >", false, mouse) {
 		action.ShaderStep = 1
 	}
 }
 
 func drawPaneGapSection(font rl.Font, boxRect rl.Rectangle, paneGap float32, mouse rl.Vector2, action *SettingsAction) {
 	label := fmt.Sprintf("Gap entre paineis: %dpx", int(math.Round(float64(paneGap))))
-	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+20, boxRect.Y+222), 14, 0, rl.LightGray)
+	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+24, boxRect.Y+266), 14, 0, Theme.TextPrimary)
 
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+270, boxRect.Y+216, 70, 28), "- 2px", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-174, boxRect.Y+260, 70, 28), "- 2px", false, mouse) {
 		action.GapDelta = -2
 	}
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+350, boxRect.Y+216, 70, 28), "+ 2px", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-94, boxRect.Y+260, 70, 28), "+ 2px", false, mouse) {
 		action.GapDelta = 2
 	}
 }
 
 func drawPaneBorderSection(font rl.Font, boxRect rl.Rectangle, paneBorder float32, mouse rl.Vector2, action *SettingsAction) {
 	label := fmt.Sprintf("Borda dos paineis: %.1fpx", paneBorder)
-	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+20, boxRect.Y+266), 14, 0, rl.LightGray)
+	rl.DrawTextEx(font, label, rl.NewVector2(boxRect.X+24, boxRect.Y+310), 14, 0, Theme.TextPrimary)
 
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+270, boxRect.Y+260, 70, 28), "- 0.5", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-174, boxRect.Y+304, 70, 28), "- 0.5", false, mouse) {
 		action.BorderDelta = -0.5
 	}
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+350, boxRect.Y+260, 70, 28), "+ 0.5", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-94, boxRect.Y+304, 70, 28), "+ 0.5", false, mouse) {
 		action.BorderDelta = 0.5
 	}
 }
 
 func drawSettingsFooter(font rl.Font, boxRect rl.Rectangle, mouse rl.Vector2, action *SettingsAction) {
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+20, boxRect.Y+316, 190, 34), "Salvar config.json", true, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+24, boxRect.Y+boxRect.Height-48, 190, 34), "Salvar config.json", true, mouse) {
 		action.SaveConfig = true
 	}
-	if drawOptionButton(font, rl.NewRectangle(boxRect.X+300, boxRect.Y+316, 120, 34), "Fechar (Esc)", false, mouse) {
+	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-144, boxRect.Y+boxRect.Height-48, 120, 34), "Fechar (Esc)", false, mouse) {
 		action.Close = true
 	}
 }
 
 func drawOptionButton(font rl.Font, rect rl.Rectangle, label string, active bool, mouse rl.Vector2) bool {
 	hovered := rl.CheckCollisionPointRec(mouse, rect)
-	bgColor := rl.NewColor(38, 43, 56, 255)
-	if active {
-		bgColor = rl.NewColor(55, 90, 140, 255)
-	} else if hovered {
-		bgColor = rl.NewColor(50, 56, 74, 255)
-	}
-	rl.DrawRectangleRounded(rect, 0.2, 4, bgColor)
-	rl.DrawTextEx(font, label, rl.NewVector2(rect.X+10, rect.Y+7), 14, 0, rl.RayWhite)
-	return rl.IsMouseButtonPressed(rl.MouseLeftButton) && hovered
+	return DrawButton(font, rect, label, active, hovered)
 }

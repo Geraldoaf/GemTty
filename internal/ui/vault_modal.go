@@ -164,18 +164,6 @@ func (m *VaultModal) HandleInput(unlocked bool, entries []vault.Entry) VaultActi
 	return act
 }
 
-func drawInputCaret(font rl.Font, text string, textX, textY, fontSize float32) {
-	if int(rl.GetTime()*1000/500)%2 != 0 {
-		return
-	}
-	caretX := textX
-	if text != "" {
-		sz := rl.MeasureTextEx(font, text, fontSize, 0)
-		caretX += sz.X + 1
-	}
-	rl.DrawRectangle(int32(caretX), int32(textY), 2, int32(fontSize)+2, rl.NewColor(97, 175, 239, 255))
-}
-
 func (m *VaultModal) Draw(font rl.Font, exists, unlocked bool, entries []vault.Entry) VaultAction {
 	var act VaultAction
 	if !m.Open {
@@ -184,134 +172,109 @@ func (m *VaultModal) Draw(font rl.Font, exists, unlocked bool, entries []vault.E
 
 	winW := float32(rl.GetScreenWidth())
 	winH := float32(rl.GetScreenHeight())
-	rl.DrawRectangle(0, 0, int32(winW), int32(winH), rl.NewColor(8, 10, 14, 165))
+	rl.DrawRectangle(0, 0, int32(winW), int32(winH), rl.NewColor(10, 10, 16, 160))
 
-	modalW := float32(430)
-	modalH := float32(280)
+	modalW := float32(450)
+	modalH := float32(300)
 	x := (winW - modalW) / 2
 	y := (winH - modalH) / 2
 	panel := rl.NewRectangle(x, y, modalW, modalH)
+	DrawCard(panel, 0.08)
 
-	rl.DrawRectangleRounded(panel, 0.08, 8, rl.NewColor(26, 30, 40, 255))
-	rl.DrawRectangleRoundedLinesEx(panel, 0.08, 8, 1.5, rl.NewColor(97, 175, 239, 255))
+	pad := float32(24)
+	mouse := rl.GetMousePosition()
 
 	if !unlocked {
-		title := "Desbloquear Cofre de Senhas"
+		title := "Desbloquear Cofre"
 		if !exists {
-			title = "Criar Cofre de Senhas (Mestra)"
+			title = "Criar Cofre de Senhas"
 		}
-		rl.DrawTextEx(font, title, rl.NewVector2(x+20, y+18), 18, 0, rl.RayWhite)
-		rl.DrawTextEx(font, "Senha mestra:", rl.NewVector2(x+20, y+68), 14, 0, rl.NewColor(171, 178, 191, 255))
+		rl.DrawTextEx(font, title, rl.NewVector2(x+pad, y+22), 19, 0, Theme.TextPrimary)
+		rl.DrawTextEx(font, "Senha mestra", rl.NewVector2(x+pad, y+68), 13, 0, Theme.TextMuted)
 
-		inputBox := rl.NewRectangle(x+20, y+92, modalW-40, 34)
-		rl.DrawRectangleRounded(inputBox, 0.2, 4, rl.NewColor(18, 20, 26, 255))
-		rl.DrawRectangleRoundedLinesEx(inputBox, 0.2, 4, 2, rl.NewColor(97, 175, 239, 255))
-		masked := strings.Repeat("*", len([]rune(m.MasterInput)))
-		if masked == "" && !m.Busy {
-			rl.DrawTextEx(font, "Digite a senha mestra...", rl.NewVector2(x+30, y+101), 15, 0, rl.NewColor(105, 112, 128, 255))
-		} else {
-			rl.DrawTextEx(font, masked, rl.NewVector2(x+30, y+101), 16, 0, rl.RayWhite)
-		}
-		if !m.Busy {
-			drawInputCaret(font, masked, x+30, y+100, 16)
-		}
+		inputBox := rl.NewRectangle(x+pad, y+90, modalW-pad*2, 38)
+		DrawInputBox(font, inputBox, m.MasterInput, "Digite a senha mestra...", !m.Busy, true)
 
 		if m.Busy {
-			rl.DrawTextEx(font, "Desbloqueando...", rl.NewVector2(x+20, y+138), 14, 0, rl.NewColor(97, 175, 239, 255))
+			rl.DrawTextEx(font, "Desbloqueando...", rl.NewVector2(x+pad, y+140), 13, 0, Theme.Accent)
 		} else if m.ErrorMsg != "" {
-			rl.DrawTextEx(font, m.ErrorMsg, rl.NewVector2(x+20, y+138), 14, 0, rl.NewColor(224, 108, 117, 255))
+			rl.DrawTextEx(font, m.ErrorMsg, rl.NewVector2(x+pad, y+140), 13, 0, Theme.Danger)
 		}
-		rl.DrawTextEx(font, "Enter: confirmar  |  Esc: fechar", rl.NewVector2(x+20, y+modalH-32), 13, 0, rl.NewColor(130, 138, 155, 255))
+
+		kx := DrawKeycap(font, x+pad, y+modalH-36, "Enter", "confirmar")
+		DrawKeycap(font, kx, y+modalH-36, "Esc", "fechar")
 		return act
 	}
 
 	if m.Adding {
-		rl.DrawTextEx(font, "Novo Perfil de Senha", rl.NewVector2(x+20, y+18), 18, 0, rl.RayWhite)
+		rl.DrawTextEx(font, "Novo Perfil de Senha", rl.NewVector2(x+pad, y+22), 19, 0, Theme.TextPrimary)
 
-		rl.DrawTextEx(font, "Nome (ex: sudo local):", rl.NewVector2(x+20, y+56), 14, 0, rl.NewColor(171, 178, 191, 255))
-		box1 := rl.NewRectangle(x+20, y+78, modalW-40, 32)
-		b1Col := rl.NewColor(65, 72, 90, 255)
-		b1Thick := float32(1)
-		if m.FocusField == 0 {
-			b1Col = rl.NewColor(97, 175, 239, 255)
-			b1Thick = 2
-		}
-		rl.DrawRectangleRounded(box1, 0.2, 4, rl.NewColor(18, 20, 26, 255))
-		rl.DrawRectangleRoundedLinesEx(box1, 0.2, 4, b1Thick, b1Col)
-		rl.DrawTextEx(font, m.NameInput, rl.NewVector2(x+30, y+86), 15, 0, rl.RayWhite)
-		if m.FocusField == 0 {
-			drawInputCaret(font, m.NameInput, x+30, y+85, 15)
-		}
+		rl.DrawTextEx(font, "Nome (ex: sudo local)", rl.NewVector2(x+pad, y+58), 13, 0, Theme.TextMuted)
+		box1 := rl.NewRectangle(x+pad, y+78, modalW-pad*2, 36)
+		DrawInputBox(font, box1, m.NameInput, "Nome do perfil...", m.FocusField == 0, false)
 
-		rl.DrawTextEx(font, "Senha:", rl.NewVector2(x+20, y+124), 14, 0, rl.NewColor(171, 178, 191, 255))
-		box2 := rl.NewRectangle(x+20, y+146, modalW-40, 32)
-		b2Col := rl.NewColor(65, 72, 90, 255)
-		b2Thick := float32(1)
-		if m.FocusField == 1 {
-			b2Col = rl.NewColor(97, 175, 239, 255)
-			b2Thick = 2
-		}
-		rl.DrawRectangleRounded(box2, 0.2, 4, rl.NewColor(18, 20, 26, 255))
-		rl.DrawRectangleRoundedLinesEx(box2, 0.2, 4, b2Thick, b2Col)
-		masked := strings.Repeat("*", len([]rune(m.SecretInput)))
-		rl.DrawTextEx(font, masked, rl.NewVector2(x+30, y+154), 15, 0, rl.RayWhite)
-		if m.FocusField == 1 {
-			drawInputCaret(font, masked, x+30, y+153, 15)
-		}
+		rl.DrawTextEx(font, "Senha", rl.NewVector2(x+pad, y+126), 13, 0, Theme.TextMuted)
+		box2 := rl.NewRectangle(x+pad, y+146, modalW-pad*2, 36)
+		DrawInputBox(font, box2, m.SecretInput, "Senha...", m.FocusField == 1, true)
 
 		if m.ErrorMsg != "" {
-			rl.DrawTextEx(font, m.ErrorMsg, rl.NewVector2(x+20, y+190), 14, 0, rl.NewColor(224, 108, 117, 255))
+			rl.DrawTextEx(font, m.ErrorMsg, rl.NewVector2(x+pad, y+192), 13, 0, Theme.Danger)
 		}
-		rl.DrawTextEx(font, "Tab: alternar  |  Enter: salvar  |  Esc: voltar", rl.NewVector2(x+20, y+modalH-32), 13, 0, rl.NewColor(130, 138, 155, 255))
+
+		kx := DrawKeycap(font, x+pad, y+modalH-36, "Tab", "alternar")
+		kx = DrawKeycap(font, kx, y+modalH-36, "Enter", "salvar")
+		DrawKeycap(font, kx, y+modalH-36, "Esc", "voltar")
 		return act
 	}
 
-	rl.DrawTextEx(font, fmt.Sprintf("Cofre de Senhas (%d)", len(entries)), rl.NewVector2(x+20, y+18), 18, 0, rl.RayWhite)
+	rl.DrawTextEx(font, fmt.Sprintf("Cofre de Senhas (%d)", len(entries)), rl.NewVector2(x+pad, y+22), 19, 0, Theme.TextPrimary)
 
-	mouse := rl.GetMousePosition()
-	addBtn := rl.NewRectangle(x+modalW-165, y+16, 65, 24)
-	lockBtn := rl.NewRectangle(x+modalW-90, y+16, 70, 24)
-	rl.DrawRectangleRounded(addBtn, 0.3, 4, rl.NewColor(62, 135, 95, 220))
-	rl.DrawTextEx(font, "+ Novo", rl.NewVector2(addBtn.X+9, addBtn.Y+5), 13, 0, rl.RayWhite)
-	rl.DrawRectangleRounded(lockBtn, 0.3, 4, rl.NewColor(80, 88, 105, 220))
-	rl.DrawTextEx(font, "Trancar", rl.NewVector2(lockBtn.X+10, lockBtn.Y+5), 13, 0, rl.RayWhite)
-
-	if rl.IsMouseButtonPressed(rl.MouseLeftButton) {
-		if rl.CheckCollisionPointRec(mouse, addBtn) {
-			m.Adding = true
-			m.FocusField = 0
-			return act
-		}
-		if rl.CheckCollisionPointRec(mouse, lockBtn) {
-			act.LockVault = true
-			return act
-		}
+	addBtn := rl.NewRectangle(x+modalW-pad-152, y+19, 72, 26)
+	lockBtn := rl.NewRectangle(x+modalW-pad-72, y+19, 72, 26)
+	if DrawButton(font, addBtn, "+ Novo", true, rl.CheckCollisionPointRec(mouse, addBtn)) {
+		m.Adding = true
+		m.FocusField = 0
+		return act
+	}
+	if DrawButton(font, lockBtn, "Trancar", false, rl.CheckCollisionPointRec(mouse, lockBtn)) {
+		act.LockVault = true
+		return act
 	}
 
 	if len(entries) == 0 {
-		rl.DrawTextEx(font, "Nenhum perfil salvo. Pressione N ou + Novo.", rl.NewVector2(x+20, y+70), 14, 0, rl.NewColor(150, 158, 175, 255))
+		rl.DrawTextEx(font, "Nenhum perfil salvo. Pressione N ou + Novo.", rl.NewVector2(x+pad, y+74), 14, 0, Theme.TextMuted)
 	} else {
-		rowY := y + 58
+		rowY := y + 62
 		for idx, e := range entries {
-			if rowY+30 > y+modalH-40 {
+			if rowY+34 > y+modalH-46 {
 				break
 			}
-			rowRect := rl.NewRectangle(x+20, rowY, modalW-40, 28)
-			bg := rl.NewColor(34, 39, 50, 200)
+			rowRect := rl.NewRectangle(x+pad, rowY, modalW-pad*2, 32)
+			hovered := rl.CheckCollisionPointRec(mouse, rowRect)
+			bg := Theme.Surface1
 			if idx == m.SelectedIdx {
-				bg = rl.NewColor(97, 175, 239, 95)
+				bg = Theme.AccentSoft
+			} else if hovered {
+				bg = Theme.Surface2
 			}
-			rl.DrawRectangleRounded(rowRect, 0.2, 4, bg)
-			rl.DrawTextEx(font, e.Name, rl.NewVector2(rowRect.X+10, rowRect.Y+6), 15, 0, rl.RayWhite)
-			if rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, rowRect) {
+			rl.DrawRectangleRounded(rowRect, 0.24, 8, bg)
+			if idx == m.SelectedIdx {
+				ind := rl.NewRectangle(rowRect.X+4, rowRect.Y+6, 3, rowRect.Height-12)
+				rl.DrawRectangleRounded(ind, 0.5, 4, Theme.Accent)
+			}
+			rl.DrawTextEx(font, e.Name, rl.NewVector2(rowRect.X+14, rowRect.Y+8), 15, 0, Theme.TextPrimary)
+			if hovered && rl.IsMouseButtonPressed(rl.MouseLeftButton) {
 				entryCopy := e
 				act.FillEntry = &entryCopy
 				return act
 			}
-			rowY += 34
+			rowY += 38
 		}
 	}
 
-	rl.DrawTextEx(font, "Enter: preencher  |  N: novo  |  Del: remover  |  Esc: fechar", rl.NewVector2(x+20, y+modalH-30), 12, 0, rl.NewColor(130, 138, 155, 255))
+	kx := DrawKeycap(font, x+pad, y+modalH-36, "Enter", "preencher")
+	kx = DrawKeycap(font, kx, y+modalH-36, "N", "novo")
+	kx = DrawKeycap(font, kx, y+modalH-36, "Del", "remover")
+	DrawKeycap(font, kx, y+modalH-36, "Esc", "fechar")
 	return act
 }

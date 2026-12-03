@@ -1,21 +1,23 @@
 package ui
 
 import (
-	"fmt"
+	"math"
 	"time"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 const (
-	sidebarListTopY         = float32(78)
-	sidebarFooterHeight     = float32(54)
-	sidebarItemHeight       = float32(32)
-	sidebarItemSpacing      = float32(38)
-	sidebarGroupHeaderH     = float32(30)
-	sidebarChildItemHeight  = float32(30)
-	sidebarChildItemSpacing = float32(34)
-	sidebarNewBtnHeight     = float32(30)
+	sidebarWidth            = float32(220)
+	sidebarPadX             = float32(12)
+	sidebarListTopY         = float32(82)
+	sidebarFooterHeight     = float32(52)
+	sidebarItemHeight       = float32(34)
+	sidebarItemSpacing      = float32(39)
+	sidebarGroupHeaderH     = float32(32)
+	sidebarChildItemHeight  = float32(32)
+	sidebarChildItemSpacing = float32(36)
+	sidebarNewBtnHeight     = float32(32)
 	doubleClickWindow       = 380 * time.Millisecond
 )
 
@@ -29,32 +31,45 @@ type Sidebar struct {
 	scrollOffset     float32
 	lastGroupClickAt time.Time
 	lastGroupClickID string
+	draggingPaneID   int
+	dragStartPos     rl.Vector2
+	dragActive       bool
+	dragTitle        string
+	dropTargetGroup  string
 }
 
 func NewSidebar() *Sidebar {
 	return &Sidebar{
 		IsOpen:          true,
 		IsPinned:        false,
-		CurrentWidth:    200,
-		TargetWidth:     200,
+		CurrentWidth:    sidebarWidth,
+		TargetWidth:     sidebarWidth,
 		AnimSpeed:       16.0,
 		collapsedGroups: make(map[string]bool),
 	}
 }
 
 func (sidebar *Sidebar) TerminalBounds(screenWidth, screenHeight float32) rl.Rectangle {
-	return rl.NewRectangle(sidebar.CurrentWidth, 0, screenWidth-sidebar.CurrentWidth, screenHeight)
+	if !sidebar.IsPinned {
+		return rl.NewRectangle(sidebar.CurrentWidth, 0, screenWidth-sidebar.CurrentWidth, screenHeight)
+	}
+	left := sidebar.CurrentWidth + 4
+	return rl.NewRectangle(left, 8, screenWidth-left-8, screenHeight-16)
 }
 
 func (sidebar *Sidebar) GridBounds(screenWidth, screenHeight float32) rl.Rectangle {
-	return rl.NewRectangle(sidebar.TargetWidth, 0, screenWidth-sidebar.TargetWidth, screenHeight)
+	if !sidebar.IsPinned {
+		return rl.NewRectangle(sidebar.TargetWidth, 0, screenWidth-sidebar.TargetWidth, screenHeight)
+	}
+	left := sidebar.TargetWidth + 4
+	return rl.NewRectangle(left, 8, screenWidth-left-8, screenHeight-16)
 }
 
 func (sidebar *Sidebar) TogglePin() {
 	sidebar.IsPinned = !sidebar.IsPinned
 	if sidebar.IsPinned {
 		sidebar.IsOpen = true
-		sidebar.TargetWidth = 200
+		sidebar.TargetWidth = sidebarWidth
 	}
 }
 
@@ -62,13 +77,13 @@ func (sidebar *Sidebar) Update() bool {
 	prevOpen, prevPinned := sidebar.IsOpen, sidebar.IsPinned
 	mouse := rl.GetMousePosition()
 
-	toggleBtn := rl.NewRectangle(8, 10, 32, 32)
+	toggleBtn := rl.NewRectangle(sidebarPadX, 14, 30, 30)
 	if sidebar.CurrentWidth > 30 && rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, toggleBtn) {
 		sidebar.TogglePin()
 	}
 	sidebar.IsOpen = sidebar.IsPinned || (mouse.X >= 0 && mouse.X <= 8) || (sidebar.IsOpen && mouse.X <= sidebar.CurrentWidth+15)
 	if sidebar.IsOpen {
-		sidebar.TargetWidth = 200
+		sidebar.TargetWidth = sidebarWidth
 	} else {
 		sidebar.TargetWidth = 0
 	}
@@ -87,48 +102,90 @@ func (sidebar *Sidebar) Draw(font rl.Font, state DrawState) UIAction {
 
 	screenHeight := float32(rl.GetScreenHeight())
 
+	bgAlpha := calcBgAlpha(state.Opacity)
+
 	// Se estiver totalmente fechada, desenha apenas uma linha sutil na borda esquerda como dica visual
 	if sidebar.CurrentWidth < 1 {
-		rl.DrawRectangle(0, 0, 2, int32(screenHeight), rl.NewColor(97, 175, 239, 90))
+		rl.DrawRectangle(0, 0, 2, int32(screenHeight), rl.NewColor(Theme.Accent.R, Theme.Accent.G, Theme.Accent.B, 90))
 		return action
 	}
+	sidebar.drawBackground(screenHeight, bgAlpha)
 
 	mouse := rl.GetMousePosition()
-	bgAlpha := calcBgAlpha(state.Opacity)
 	entries := buildSessionEntries(state.Items, state.ActivePaneID, state.TiledGroups)
 	pruneCollapsedGroups(sidebar.collapsedGroups, entries)
 
+	if sidebar.draggingPaneID != 0 {
+		if rl.IsMouseButtonDown(rl.MouseLeftButton) {
+			dx := mouse.X - sidebar.dragStartPos.X
+			dy := mouse.Y - sidebar.dragStartPos.Y
+			if !sidebar.dragActive && (dx*dx+dy*dy) > 25 {
+				sidebar.dragActive = true
+			}
+		} else {
+			if sidebar.dragActive && mouse.X <= sidebar.CurrentWidth {
+				target := sidebar.dropTargetGroup
+				if target == "" {
+					target = "__ungroup__"
+				}
+				action.MovePaneID = sidebar.draggingPaneID
+				action.MoveToGroupKey = target
+			}
+			sidebar.draggingPaneID = 0
+			sidebar.dragActive = false
+			sidebar.dragTitle = ""
+		}
+	}
+	sidebar.dropTargetGroup = ""
+
 	maxListBottom := screenHeight - sidebarFooterHeight
-	contentHeight := sidebar.calcListContentHeight(entries) + sidebarNewBtnHeight + 12
+	contentHeight := sidebar.calcListContentHeight(entries) + 8
 	sidebar.updateScrollOffset(mouse, maxListBottom, contentHeight)
 
 	// Corta tudo que ultrapassar sidebar.CurrentWidth durante a animação de abrir/fechar
 	rl.BeginScissorMode(0, 0, int32(sidebar.CurrentWidth), int32(screenHeight))
-	sidebar.drawBackground(screenHeight, bgAlpha)
+	rl.SetBlendFactorsSeparate(0x0302, 0x0303, 0x0000, 0x0001, 0x8006, 0x8006)
+	rl.BeginBlendMode(rl.BlendCustomSeparate)
 	sidebar.drawHeader(font, mouse, bgAlpha)
-	sidebar.drawSettingsButton(font, screenHeight, mouse, bgAlpha, &action)
+	sidebar.drawFooterBar(screenHeight, mouse, bgAlpha, &action)
+	rl.EndBlendMode()
 	rl.EndScissorMode()
 
 	if maxListBottom > sidebarListTopY {
 		rl.BeginScissorMode(0, int32(sidebarListTopY), int32(sidebar.CurrentWidth), int32(maxListBottom-sidebarListTopY))
+		rl.SetBlendFactorsSeparate(0x0302, 0x0303, 0x0000, 0x0001, 0x8006, 0x8006)
+		rl.BeginBlendMode(rl.BlendCustomSeparate)
 		listMouse := mouse
 		if mouse.Y < sidebarListTopY || mouse.Y > maxListBottom || mouse.X > sidebar.CurrentWidth {
 			listMouse = rl.NewVector2(-1000, -1000)
 		}
-		nextY := sidebar.drawSessionList(font, entries, state, listMouse, bgAlpha, &action)
-		sidebar.drawActionButtons(font, nextY, listMouse, bgAlpha, &action)
+		sidebar.drawSessionList(font, entries, state, listMouse, bgAlpha, &action)
+		rl.EndBlendMode()
 		rl.EndScissorMode()
+	}
+
+	if sidebar.dragActive && sidebar.dragTitle != "" {
+		rl.SetBlendFactorsSeparate(0x0302, 0x0303, 0x0000, 0x0001, 0x8006, 0x8006)
+		rl.BeginBlendMode(rl.BlendCustomSeparate)
+		ghost := rl.NewRectangle(mouse.X+10, mouse.Y-14, 156, 28)
+		rl.DrawRectangleRounded(ghost, 0.28, 6, Theme.Surface1)
+		rl.DrawRectangleRoundedLinesEx(ghost, 0.28, 6, 1.2, Theme.Accent)
+		drawTextVCentered(font, truncateLabel(sidebar.dragTitle, 16), ghost.X+10, ghost.Y, ghost.Height, 13, Theme.TextPrimary)
+		rl.EndBlendMode()
 	}
 
 	return action
 }
 
 func calcBgAlpha(opacity float32) uint8 {
-	bgAlpha := uint8(float32(235) * opacity)
-	if bgAlpha < 50 {
-		return 50
+	a := math.Round(float64(opacity) * 255)
+	if a < 0 {
+		a = 0
 	}
-	return bgAlpha
+	if a > 255 {
+		a = 255
+	}
+	return uint8(a)
 }
 
 func (sidebar *Sidebar) calcListContentHeight(entries []SessionEntry) float32 {
@@ -167,29 +224,26 @@ func (sidebar *Sidebar) updateScrollOffset(mouse rl.Vector2, maxListBottom, cont
 }
 
 func (sidebar *Sidebar) drawBackground(screenHeight float32, bgAlpha uint8) {
-	rl.DrawRectangle(0, 0, int32(sidebar.CurrentWidth), int32(screenHeight), rl.NewColor(20, 22, 28, bgAlpha))
-	rl.DrawLineEx(rl.NewVector2(sidebar.CurrentWidth, 0), rl.NewVector2(sidebar.CurrentWidth, screenHeight), 1, rl.NewColor(45, 50, 65, bgAlpha))
+	bg := Theme.Mantle
+	bg.A = bgAlpha
+	rl.DrawRectangle(0, 0, int32(rl.GetScreenWidth()), int32(screenHeight), bg)
 }
 
 func (sidebar *Sidebar) drawHeader(font rl.Font, mouse rl.Vector2, bgAlpha uint8) {
-	// Botão de Pino (Travar / Auto-ocultar)
-	toggleBtn := rl.NewRectangle(8, 10, 32, 32)
+	toggleBtn := rl.NewRectangle(sidebarPadX, 14, 30, 30)
 	btnHover := rl.CheckCollisionPointRec(mouse, toggleBtn)
 
-	btnColor := rl.NewColor(35, 40, 52, bgAlpha)
-	if btnHover || sidebar.IsPinned {
-		btnColor = rl.NewColor(55, 62, 80, bgAlpha)
-	}
-	rl.DrawRectangleRounded(toggleBtn, 0.25, 6, btnColor)
-
-	btnIcon := ">>" // Destravado (auto-hide ativo)
+	iconCol := Theme.TextMuted
 	if sidebar.IsPinned {
-		btnIcon = "<<" // Travado aberto
+		rl.DrawRectangleRounded(toggleBtn, 0.28, 6, Theme.AccentSoft)
+		iconCol = Theme.Accent
+	} else if btnHover {
+		rl.DrawRectangleRounded(toggleBtn, 0.28, 6, Theme.Surface1)
+		iconCol = Theme.TextPrimary
 	}
-	rl.DrawTextEx(font, btnIcon, rl.NewVector2(14, 17), 16, 0, rl.RayWhite)
+	DrawIconSidebar(toggleBtn.X+toggleBtn.Width/2, toggleBtn.Y+toggleBtn.Height/2, 15, sidebar.IsPinned, iconCol)
 
-	rl.DrawTextEx(font, "GEMTTY", rl.NewVector2(50, 18), 16, 0, rl.NewColor(120, 180, 255, 255))
-	rl.DrawTextEx(font, "GRUPOS & JANELAS", rl.NewVector2(14, 56), 12, 0, rl.Gray)
+	drawTextVCentered(font, "Gemtty", toggleBtn.X+toggleBtn.Width+10, toggleBtn.Y, toggleBtn.Height, 16, Theme.TextPrimary)
 }
 
 func (sidebar *Sidebar) drawSessionList(
@@ -208,8 +262,8 @@ func (sidebar *Sidebar) drawSessionList(
 			nextY = sidebar.drawSessionGroup(font, entry.Group, state, totalSessions, nextY, mouse, bgAlpha, action)
 			continue
 		}
-		itemRect := rl.NewRectangle(10, nextY, 180, sidebarItemHeight)
-		sidebar.drawSessionItem(font, entry.Item, state.ActivePaneID, totalSessions, itemRect, 15, mouse, bgAlpha, action)
+		itemRect := rl.NewRectangle(sidebarPadX, nextY, sidebarWidth-sidebarPadX*2, sidebarItemHeight)
+		sidebar.drawSessionItem(font, entry.Item, state.ActivePaneID, totalSessions, itemRect, 16, mouse, bgAlpha, action)
 		nextY += sidebarItemSpacing
 	}
 	return nextY
@@ -226,61 +280,61 @@ func (sidebar *Sidebar) drawSessionGroup(
 	action *UIAction,
 ) float32 {
 	collapsed := sidebar.collapsedGroups[group.Key]
-	headerRect := rl.NewRectangle(10, posY, 180, sidebarGroupHeaderH)
+	headerRect := rl.NewRectangle(sidebarPadX, posY, sidebarWidth-sidebarPadX*2, sidebarGroupHeaderH)
 	hovered := rl.CheckCollisionPointRec(mouse, headerRect)
 
-	headerBg := rl.NewColor(28, 32, 42, bgAlpha)
-	if collapsed && group.HasActive {
-		headerBg = rl.NewColor(42, 50, 68, bgAlpha)
-	} else if hovered {
-		headerBg = rl.NewColor(38, 43, 56, bgAlpha)
+	if hovered || (collapsed && group.HasActive) {
+		headerBg := Theme.Surface1
+		headerBg.A = bgAlpha
+		rl.DrawRectangleRounded(headerRect, 0.26, 6, headerBg)
+	}
+	if sidebar.dragActive && group.IsCustom && hovered {
+		sidebar.dropTargetGroup = group.Key
+		rl.DrawRectangleRoundedLinesEx(headerRect, 0.26, 6, 1.5, Theme.Accent)
 	}
 
-	rl.DrawRectangleRounded(headerRect, 0.2, 4, headerBg)
-	rl.DrawRectangle(int32(headerRect.X), int32(headerRect.Y+4), 3, int32(headerRect.Height-8), group.Color)
+	iconX := headerRect.X + 14
+	iconY := headerRect.Y + headerRect.Height/2
+	if group.IsCustom {
+		DrawIconLayers(iconX, iconY, 13, group.Color)
+	} else {
+		DrawIconFolder(iconX, iconY, 13, group.Color)
+	}
 
 	if state.RenamingGroupKey == group.Key {
-		editRect := rl.NewRectangle(headerRect.X+8, headerRect.Y+4, headerRect.Width-14, headerRect.Height-8)
-		rl.DrawRectangleRounded(editRect, 0.2, 4, rl.NewColor(20, 24, 34, 255))
-		rl.DrawRectangleRoundedLinesEx(editRect, 0.2, 4, 1, rl.NewColor(97, 175, 239, 230))
-		editText := truncateLabel(state.RenameBuffer+"|", 16)
-		rl.DrawTextEx(font, editText, rl.NewVector2(editRect.X+6, editRect.Y+4), 13, 0, rl.RayWhite)
+		editRect := rl.NewRectangle(headerRect.X+26, headerRect.Y+4, headerRect.Width-30, headerRect.Height-8)
+		DrawInputBox(font, editRect, state.RenameBuffer, "", true, false)
 	} else {
-		tileBtnRect := rl.NewRectangle(headerRect.X+headerRect.Width-44, headerRect.Y+5, 19, 20)
-		addBtnRect := rl.NewRectangle(headerRect.X+headerRect.Width-22, headerRect.Y+5, 19, 20)
+		tileBtnRect := rl.NewRectangle(headerRect.X+headerRect.Width-46, headerRect.Y+5, 20, 22)
+		addBtnRect := rl.NewRectangle(headerRect.X+headerRect.Width-24, headerRect.Y+5, 20, 22)
 		tileHovered := rl.CheckCollisionPointRec(mouse, tileBtnRect)
 		addHovered := rl.CheckCollisionPointRec(mouse, addBtnRect)
 
-		arrowIcon := "v"
-		if collapsed {
-			arrowIcon = ">"
+		textColor := Theme.TextMuted
+		if group.HasActive || hovered {
+			textColor = Theme.TextPrimary
 		}
-		labelText := fmt.Sprintf("%s %s (%d)", arrowIcon, truncateLabel(group.Label, 10), len(group.MemberPos))
-		textColor := rl.LightGray
-		if group.HasActive {
-			textColor = rl.RayWhite
-		}
-		rl.DrawTextEx(font, labelText, rl.NewVector2(headerRect.X+9, headerRect.Y+7), 13, 0, textColor)
+		labelText := truncateLabel(group.Label, 13)
+		drawTextVCentered(font, labelText, headerRect.X+26, headerRect.Y, headerRect.Height, 13, textColor)
 
-		tileBg := rl.NewColor(36, 42, 54, bgAlpha)
-		tileTextColor := rl.Gray
-		if group.IsTiled {
-			tileBg = rl.NewColor(48, 86, 132, 255)
-			tileTextColor = rl.RayWhite
-		} else if tileHovered {
-			tileBg = rl.NewColor(50, 58, 74, bgAlpha)
-			tileTextColor = rl.RayWhite
+		if hovered || group.IsTiled {
+			tileIconCol := Theme.TextMuted
+			if group.IsTiled {
+				rl.DrawRectangleRounded(tileBtnRect, 0.28, 6, Theme.AccentSoft)
+				tileIconCol = Theme.Accent
+			} else if tileHovered {
+				rl.DrawRectangleRounded(tileBtnRect, 0.28, 6, Theme.Surface2)
+				tileIconCol = Theme.TextPrimary
+			}
+			DrawIconTile(tileBtnRect.X+tileBtnRect.Width/2, tileBtnRect.Y+tileBtnRect.Height/2, 11, tileIconCol)
 		}
-		rl.DrawRectangleRounded(tileBtnRect, 0.25, 4, tileBg)
-		rl.DrawTextEx(font, "T", rl.NewVector2(tileBtnRect.X+6, tileBtnRect.Y+3), 12, 0, tileTextColor)
 
-		addBg := rl.NewColor(36, 42, 54, bgAlpha)
-		addTextColor := rl.NewColor(152, 195, 121, 255)
-		if addHovered {
-			addBg = rl.NewColor(50, 58, 74, bgAlpha)
+		if hovered {
+			if addHovered {
+				rl.DrawRectangleRounded(addBtnRect, 0.28, 6, Theme.Surface2)
+			}
+			DrawIconPlus(addBtnRect.X+addBtnRect.Width/2, addBtnRect.Y+addBtnRect.Height/2, 11, Theme.Success)
 		}
-		rl.DrawRectangleRounded(addBtnRect, 0.25, 4, addBg)
-		rl.DrawTextEx(font, "+", rl.NewVector2(addBtnRect.X+5, addBtnRect.Y+2), 14, 0, addTextColor)
 
 		if rl.IsMouseButtonPressed(rl.MouseLeftButton) {
 			if tileHovered {
@@ -307,13 +361,9 @@ func (sidebar *Sidebar) drawSessionGroup(
 		return nextY
 	}
 
-	childrenHeight := float32(len(group.MemberPos))*sidebarChildItemSpacing - 4
-	guideColor := rl.NewColor(group.Color.R, group.Color.G, group.Color.B, 115)
-	rl.DrawLineEx(rl.NewVector2(16, nextY), rl.NewVector2(16, nextY+childrenHeight), 1.5, guideColor)
-
 	for _, memberPos := range group.MemberPos {
-		childRect := rl.NewRectangle(22, nextY, 168, sidebarChildItemHeight)
-		sidebar.drawSessionItem(font, state.Items[memberPos], state.ActivePaneID, totalSessions, childRect, 13, mouse, bgAlpha, action)
+		childRect := rl.NewRectangle(sidebarPadX+16, nextY, sidebarWidth-sidebarPadX*2-16, sidebarChildItemHeight)
+		sidebar.drawSessionItem(font, state.Items[memberPos], state.ActivePaneID, totalSessions, childRect, 14, mouse, bgAlpha, action)
 		nextY += sidebarChildItemSpacing
 	}
 
@@ -334,35 +384,49 @@ func (sidebar *Sidebar) drawSessionItem(
 	hovered := rl.CheckCollisionPointRec(mouse, itemRect)
 	isActive := item.ID == activePaneID
 
-	bgColor := rl.NewColor(35, 39, 50, bgAlpha)
 	if isActive {
-		bgColor = rl.NewColor(45, 52, 68, bgAlpha)
+		DrawShadow(itemRect, 0.28)
+		rl.DrawRectangleRounded(itemRect, 0.28, 8, Theme.Surface2)
+		rl.DrawRectangleRoundedLinesEx(itemRect, 0.28, 8, 1, Theme.BorderSubtle)
 	} else if hovered {
-		bgColor = rl.NewColor(40, 45, 58, bgAlpha)
+		hoverBg := Theme.Surface1
+		hoverBg.A = bgAlpha
+		rl.DrawRectangleRounded(itemRect, 0.28, 8, hoverBg)
 	}
 
-	rl.DrawRectangleRounded(itemRect, 0.2, 4, bgColor)
+	textColor := Theme.TextMuted
+	iconColor := Theme.TextMuted
 	if isActive {
-		rl.DrawRectangle(int32(itemRect.X), int32(itemRect.Y+4), 3, int32(itemRect.Height-8), rl.NewColor(97, 175, 239, 255))
+		textColor = Theme.TextPrimary
+		iconColor = Theme.Accent
+	} else if hovered {
+		textColor = Theme.TextPrimary
 	}
 
-	textColor := rl.LightGray
-	if isActive {
-		textColor = rl.RayWhite
-	}
-
+	DrawIconTerminal(itemRect.X+15, itemRect.Y+itemRect.Height/2, 11, iconColor)
 	dispTitle := truncateLabel(item.Title, maxRunes)
-	rl.DrawTextEx(font, dispTitle, rl.NewVector2(itemRect.X+10, itemRect.Y+7), 14, 0, textColor)
+	drawTextVCentered(font, dispTitle, itemRect.X+27, itemRect.Y, itemRect.Height, 13, textColor)
 
-	closeBtnRect := rl.NewRectangle(itemRect.X+itemRect.Width-24, itemRect.Y+5, 20, 20)
+	closeBtnRect := rl.NewRectangle(itemRect.X+itemRect.Width-24, itemRect.Y+(itemRect.Height-20)/2, 20, 20)
 	closeHovered := rl.CheckCollisionPointRec(mouse, closeBtnRect)
+	showClose := totalSessions > 1 && (hovered || isActive || closeHovered)
 
-	if totalSessions > 1 {
-		closeColor := rl.Gray
+	if item.IsBusy && !showClose {
+		pulse := float32((math.Sin(rl.GetTime()*5.0) + 1.0) * 0.5)
+		cx := itemRect.X + itemRect.Width - 14
+		cy := itemRect.Y + itemRect.Height/2
+		ringCol := rl.NewColor(Theme.Success.R, Theme.Success.G, Theme.Success.B, uint8(40+110*pulse))
+		rl.DrawCircleV(rl.NewVector2(cx, cy), 4.0+2.5*pulse, ringCol)
+		rl.DrawCircleV(rl.NewVector2(cx, cy), 2.8, Theme.Success)
+	}
+
+	if showClose {
+		closeColor := Theme.TextMuted
 		if closeHovered {
-			closeColor = rl.NewColor(224, 108, 117, 255)
+			rl.DrawRectangleRounded(closeBtnRect, 0.35, 6, rl.NewColor(243, 139, 168, 45))
+			closeColor = Theme.Danger
 		}
-		rl.DrawTextEx(font, "x", rl.NewVector2(closeBtnRect.X+5, closeBtnRect.Y+1), 14, 0, closeColor)
+		DrawIconClose(closeBtnRect.X+closeBtnRect.Width/2, closeBtnRect.Y+closeBtnRect.Height/2, 9, closeColor)
 	}
 
 	if rl.IsMouseButtonPressed(rl.MouseLeftButton) {
@@ -370,48 +434,39 @@ func (sidebar *Sidebar) drawSessionItem(
 			action.ClosePaneID = item.ID
 		} else if hovered {
 			action.SelectedPaneID = item.ID
+			sidebar.draggingPaneID = item.ID
+			sidebar.dragStartPos = mouse
+			sidebar.dragActive = false
+			sidebar.dragTitle = item.Title
 		}
 	}
 }
 
-func (sidebar *Sidebar) drawActionButtons(font rl.Font, posY float32, mouse rl.Vector2, bgAlpha uint8, action *UIAction) {
-	sessionRect := rl.NewRectangle(10, posY+4, 87, sidebarNewBtnHeight)
-	sessionHover := rl.CheckCollisionPointRec(mouse, sessionRect)
-	sessionColor := rl.NewColor(30, 34, 44, bgAlpha)
-	if sessionHover {
-		sessionColor = rl.NewColor(45, 52, 68, bgAlpha)
-	}
-	rl.DrawRectangleRounded(sessionRect, 0.2, 4, sessionColor)
-	rl.DrawTextEx(font, "+ Sessao", rl.NewVector2(sessionRect.X+9, sessionRect.Y+7), 13, 0, rl.NewColor(152, 195, 121, 255))
-	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && sessionHover {
-		action.NewSession = true
+func (sidebar *Sidebar) drawFooterBar(screenHeight float32, mouse rl.Vector2, bgAlpha uint8, action *UIAction) {
+	gap := float32(8)
+	btnW := (sidebarWidth - sidebarPadX*2 - gap*2) / 3
+	btnH := float32(32)
+	btnY := screenHeight - 40
+
+	drawBtn := func(idx int, drawIcon func(cx, cy float32, col rl.Color), baseCol, hoverCol rl.Color) bool {
+		r := rl.NewRectangle(sidebarPadX+float32(idx)*(btnW+gap), btnY, btnW, btnH)
+		hovered := rl.CheckCollisionPointRec(mouse, r)
+		ic := baseCol
+		if hovered {
+			rl.DrawRectangleRounded(r, 0.28, 6, Theme.Surface1)
+			ic = hoverCol
+		}
+		drawIcon(r.X+r.Width/2, r.Y+r.Height/2, ic)
+		return hovered && rl.IsMouseButtonPressed(rl.MouseLeftButton)
 	}
 
-	groupRect := rl.NewRectangle(103, posY+4, 87, sidebarNewBtnHeight)
-	groupHover := rl.CheckCollisionPointRec(mouse, groupRect)
-	groupColor := rl.NewColor(30, 34, 44, bgAlpha)
-	if groupHover {
-		groupColor = rl.NewColor(45, 52, 68, bgAlpha)
+	if drawBtn(0, func(cx, cy float32, col rl.Color) { DrawIconGear(cx, cy, 14, col) }, Theme.TextMuted, Theme.TextPrimary) {
+		action.OpenSettings = true
 	}
-	rl.DrawRectangleRounded(groupRect, 0.2, 4, groupColor)
-	rl.DrawTextEx(font, "+ Grupo", rl.NewVector2(groupRect.X+11, groupRect.Y+7), 13, 0, rl.NewColor(97, 175, 239, 255))
-	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && groupHover {
+	if drawBtn(1, func(cx, cy float32, col rl.Color) { DrawIconFolder(cx, cy, 14, col) }, Theme.Accent, Theme.Accent) {
 		action.NewCustomGroup = true
 	}
-}
-
-func (sidebar *Sidebar) drawSettingsButton(font rl.Font, screenHeight float32, mouse rl.Vector2, bgAlpha uint8, action *UIAction) {
-	settingsRect := rl.NewRectangle(10, screenHeight-44, 180, 32)
-	hovered := rl.CheckCollisionPointRec(mouse, settingsRect)
-
-	bgColor := rl.NewColor(30, 34, 44, bgAlpha)
-	if hovered {
-		bgColor = rl.NewColor(45, 52, 68, bgAlpha)
-	}
-	rl.DrawRectangleRounded(settingsRect, 0.2, 4, bgColor)
-	rl.DrawTextEx(font, "* Configuracoes", rl.NewVector2(settingsRect.X+10, settingsRect.Y+8), 14, 0, rl.LightGray)
-
-	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && hovered {
-		action.OpenSettings = true
+	if drawBtn(2, func(cx, cy float32, col rl.Color) { DrawIconPlus(cx, cy, 13, col) }, Theme.Success, Theme.Success) {
+		action.NewSession = true
 	}
 }

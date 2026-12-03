@@ -8,6 +8,15 @@ import (
 	"strings"
 )
 
+type ColorOverrides struct {
+	Background string   `json:"background,omitempty"`
+	Foreground string   `json:"foreground,omitempty"`
+	Accent     string   `json:"accent,omitempty"`
+	Cursor     string   `json:"cursor,omitempty"`
+	Sidebar    string   `json:"sidebar,omitempty"`
+	ANSI       []string `json:"ansi,omitempty"`
+}
+
 type Config struct {
 	FontSize          int                       `json:"font_size"`
 	Shell             string                    `json:"shell"`
@@ -18,6 +27,8 @@ type Config struct {
 	PaneBorderSize    float32                   `json:"pane_border_size"`
 	CursorStyle       string                    `json:"cursor_style"`
 	CursorBlink       *bool                     `json:"cursor_blink,omitempty"`
+	Theme             string                    `json:"theme,omitempty"`
+	Colors            *ColorOverrides           `json:"colors,omitempty"`
 	Shaders           []string                  `json:"shaders"`
 	ShaderParams      map[string]map[string]any `json:"shader_params"`
 }
@@ -223,6 +234,11 @@ func Load() Config {
 	}
 	cfg.SessionUI = NormalizeSessionUI(cfg.SessionUI)
 	cfg.CursorStyle = NormalizeCursorStyle(cfg.CursorStyle)
+	if strings.TrimSpace(cfg.Theme) == "" {
+		cfg.Theme = "canario"
+	} else {
+		cfg.Theme = strings.ToLower(strings.TrimSpace(cfg.Theme))
+	}
 	cfg.PaneGap = ClampPaneGap(cfg.PaneGap)
 	cfg.PaneBorderSize = ClampPaneBorderSize(cfg.PaneBorderSize)
 
@@ -250,6 +266,11 @@ func Save(cfg Config) error {
 	}
 	cfg.SessionUI = NormalizeSessionUI(cfg.SessionUI)
 	cfg.CursorStyle = NormalizeCursorStyle(cfg.CursorStyle)
+	if strings.TrimSpace(cfg.Theme) == "" {
+		cfg.Theme = "canario"
+	} else {
+		cfg.Theme = strings.ToLower(strings.TrimSpace(cfg.Theme))
+	}
 	cfg.PaneGap = ClampPaneGap(cfg.PaneGap)
 	cfg.PaneBorderSize = ClampPaneBorderSize(cfg.PaneBorderSize)
 	data, err := json.MarshalIndent(cfg, "", "  ")

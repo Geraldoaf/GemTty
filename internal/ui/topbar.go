@@ -48,6 +48,8 @@ func (bar *TopBar) Draw(font rl.Font, state DrawState) UIAction {
 	pruneCollapsedGroups(bar.collapsedGroups, entries)
 
 	bar.drawBackground(screenWidth, bgAlpha)
+	rl.SetBlendFactorsSeparate(0x0302, 0x0303, 0x0000, 0x0001, 0x8006, 0x8006)
+	rl.BeginBlendMode(rl.BlendCustomSeparate)
 	settingsLeftX := bar.drawSettingsButton(font, screenWidth, mouse, bgAlpha, &action)
 	newGroupLeftX := bar.drawNewGroupButton(font, settingsLeftX-62, mouse, bgAlpha, &action)
 
@@ -75,6 +77,7 @@ func (bar *TopBar) Draw(font rl.Font, state DrawState) UIAction {
 		newBtnX = topBarLeftMargin
 	}
 	bar.drawNewTabButton(font, newBtnX, mouse, bgAlpha, &action)
+	rl.EndBlendMode()
 
 	return action
 }

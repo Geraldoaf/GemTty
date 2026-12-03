@@ -89,6 +89,9 @@ func New(cfg config.Config, font rl.Font, reloadFont func(int) rl.Font) (*App, e
 		charHeight = 20
 	}
 
+	ui.RegisterCustomThemes(config.LoadCustomThemes())
+	ui.ApplyTheme(cfg.Theme, cfg.Colors)
+
 	opacity := clampOpacity(cfg.BackgroundOpacity)
 	bgColor := bgColorWithOpacity(opacity)
 	pipeline := render.NewPipeline(bgColor)
@@ -230,10 +233,11 @@ func (app *App) buildSessionItems() []ui.SessionItem {
 		}
 		items[idx] = ui.SessionItem{
 			ID:              pane.id,
-			Title:           fmt.Sprintf("%d. %s", idx+1, pane.instance.Title()),
+			Title:           pane.instance.Title(),
 			WorkingDir:      pane.instance.WorkingDir(),
 			CustomGroupID:   pane.customGroupID,
 			CustomGroupName: customName,
+			IsBusy:          pane.instance.IsBusy(),
 		}
 	}
 	return items
@@ -650,6 +654,40 @@ func (app *App) handleSettingsAction(action ui.SettingsAction) {
 	if action.ShaderStep != 0 {
 		app.cycleShader(action.ShaderStep)
 	}
+	if action.ThemeStep != 0 {
+		themes := ui.AvailableThemes()
+		curr := 0
+		for i, name := range themes {
+			if name == app.cfg.Theme {
+				curr = i
+				break
+			}
+		}
+		next := (curr + action.ThemeStep + len(themes)) % len(themes)
+		app.cfg.Theme = themes[next]
+		app.cfg.Colors = nil
+		ui.ApplyTheme(app.cfg.Theme, nil)
+		app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
+		app.showToast("Tema: " + app.cfg.Theme)
+	}
+	if action.ApplyColors != nil {
+		app.cfg.Colors = action.ApplyColors
+		ui.ApplyTheme(app.cfg.Theme, app.cfg.Colors)
+		app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
+	}
+	if action.SaveCustomTheme != "" {
+		ov := ui.CurrentColorOverrides()
+		if err := config.SaveCustomTheme(action.SaveCustomTheme, ov); err != nil {
+			app.showToast("Erro tema: " + err.Error())
+		} else {
+			ui.RegisterCustomThemes(config.LoadCustomThemes())
+			app.cfg.Theme = config.SanitizeThemeName(action.SaveCustomTheme)
+			app.cfg.Colors = nil
+			ui.ApplyTheme(app.cfg.Theme, nil)
+			app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
+			app.showToast("Tema salvo: " + app.cfg.Theme)
+		}
+	}
 	if action.GapDelta != 0 {
 		app.adjustPaneGap(action.GapDelta)
 	}
@@ -672,6 +710,11 @@ func (app *App) reloadShadersAndConfig() {
 	app.cfg.ShaderParams = newCfg.ShaderParams
 	app.cfg.PaneGap = newCfg.PaneGap
 	app.cfg.PaneBorderSize = newCfg.PaneBorderSize
+	app.cfg.Theme = newCfg.Theme
+	app.cfg.Colors = newCfg.Colors
+	ui.RegisterCustomThemes(config.LoadCustomThemes())
+	ui.ApplyTheme(app.cfg.Theme, app.cfg.Colors)
+	app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
 	app.pipeline.SetParamOverrides(app.cfg.ShaderParams)
 	if newCfg.SessionUI != app.cfg.SessionUI {
 		app.applySessionUI(newCfg.SessionUI)
@@ -1137,8 +1180,11 @@ func (app *App) Update() {
 		app.settings.Toggle()
 		uiShortcutUsed = true
 	} else if app.settings.IsOpen {
-		if rl.IsKeyPressed(rl.KeyEscape) {
+		if app.settings.EditingField == "" && rl.IsKeyPressed(rl.KeyEscape) {
 			app.settings.IsOpen = false
+		} else {
+			act := app.settings.HandleInput()
+			app.handleSettingsAction(act)
 		}
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyP) {
@@ -1350,17 +1396,17 @@ func (app *App) drawPaneBorders(group *groupState, panes []layout.PaneBounds, ga
 
 	for _, pane := range panes {
 		isFocused := pane.PaneID == app.activePaneID
-		borderColor := rl.NewColor(55, 62, 80, 185)
+		borderColor := rl.NewColor(255, 255, 255, 22)
 		thickness := unfocusedThickness
 		if isFocused {
 			thickness = app.cfg.PaneBorderSize
 			if group.zoomed {
-				borderColor = rl.NewColor(229, 192, 123, 240)
+				borderColor = ui.Theme.Warning
 			} else {
-				borderColor = rl.NewColor(97, 175, 239, 235)
+				borderColor = ui.Theme.Accent
 			}
 		}
-		rl.DrawRectangleLinesEx(pane.Rect, thickness, borderColor)
+		rl.DrawRectangleRoundedLinesEx(pane.Rect, 0.02, 8, thickness, borderColor)
 	}
 }
 
@@ -1417,6 +1463,18 @@ func (app *App) Draw() {
 		if action.ClosePaneID > 0 {
 			app.closePaneByID(action.ClosePaneID)
 		}
+		if action.MovePaneID > 0 {
+			if pane := app.paneByID[action.MovePaneID]; pane != nil {
+				if action.MoveToGroupKey == "__ungroup__" {
+					pane.customGroupID = ""
+				} else if strings.HasPrefix(action.MoveToGroupKey, "custom:") {
+					pane.customGroupID = action.MoveToGroupKey
+				}
+				app.syncGroups()
+				app.resizeAllPanes()
+				app.showToast("Sessao movida")
+			}
+		}
 	}
 
 	group := app.activeGroup()
@@ -1462,12 +1520,15 @@ func (app *App) Draw() {
 	app.searchBar.Draw(app.font, focusedRect)
 
 	if app.settings.IsOpen && !openedSettingsThisFrame {
-		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.PaneGap, app.cfg.PaneBorderSize)
+		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.Theme, app.cfg.PaneGap, app.cfg.PaneBorderSize)
 		app.handleSettingsAction(cfgAction)
 	}
 	if app.vaultModal.Open {
 		vAct := app.vaultModal.Draw(app.font, app.vault.Exists(), app.vault.IsUnlocked(), app.vault.Entries())
 		app.handleVaultAction(vAct)
+	}
+	if sb, ok := app.sessionUI.(*ui.Sidebar); ok && sb.IsPinned {
+		rl.DrawRectangleRoundedLinesEx(termBounds, 0.02, 10, 1.5, rl.NewColor(255, 250, 240, 36))
 	}
 	rl.EndBlendMode()
 
@@ -1480,18 +1541,35 @@ func (app *App) drawToast() {
 	if app.toastText == "" || time.Now().After(app.toastUntil) {
 		return
 	}
+	alphaScale := float32(1.0)
+	if rem := time.Until(app.toastUntil); rem < 300*time.Millisecond {
+		alphaScale = float32(rem) / float32(300*time.Millisecond)
+		if alphaScale < 0 {
+			alphaScale = 0
+		}
+	}
+
 	const fontSize = float32(14)
 	size := rl.MeasureTextEx(app.font, app.toastText, fontSize, 0)
-	padX, padY := float32(12), float32(7)
+	padX, padY := float32(14), float32(8)
 	boxW := size.X + padX*2
 	boxH := size.Y + padY*2
-	boxX := float32(rl.GetScreenWidth()) - boxW - 14
-	boxY := float32(12)
+	boxX := float32(rl.GetScreenWidth()) - boxW - 16
+	boxY := float32(14)
 
 	rect := rl.NewRectangle(boxX, boxY, boxW, boxH)
-	rl.DrawRectangleRounded(rect, 0.3, 6, rl.NewColor(26, 30, 40, 235))
-	rl.DrawRectangleRoundedLinesEx(rect, 0.3, 6, 1, rl.NewColor(97, 175, 239, 180))
-	rl.DrawTextEx(app.font, app.toastText, rl.NewVector2(boxX+padX, boxY+padY), fontSize, 0, rl.RayWhite)
+	render.BeginOverlayBlend()
+	ui.DrawShadow(rect, 0.45)
+	bg := ui.Theme.Surface0
+	bg.A = uint8(float32(245) * alphaScale)
+	border := ui.Theme.BorderSubtle
+	border.A = uint8(float32(40) * alphaScale)
+	fg := ui.Theme.TextPrimary
+	fg.A = uint8(float32(255) * alphaScale)
+	rl.DrawRectangleRounded(rect, 0.45, 10, bg)
+	rl.DrawRectangleRoundedLinesEx(rect, 0.45, 10, 1, border)
+	rl.DrawTextEx(app.font, app.toastText, rl.NewVector2(boxX+padX, boxY+padY), fontSize, 0, fg)
+	rl.EndBlendMode()
 }
 
 func (app *App) Close() {

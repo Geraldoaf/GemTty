@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"gemtty/internal/session"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -139,12 +141,41 @@ func (inst *Instance) SetCursorConfig(cfg CursorConfig) {
 	inst.cursorCfg = cfg
 }
 
+func (inst *Instance) IsBusy() bool {
+	if fp, ok := inst.Session.(interface{ ForegroundProcess() string }); ok {
+		return fp.ForegroundProcess() != ""
+	}
+	return false
+}
+
 func (inst *Instance) Title() string {
+	if fp, ok := inst.Session.(interface{ ForegroundProcess() string }); ok {
+		if proc := fp.ForegroundProcess(); proc != "" {
+			return proc
+		}
+	}
+
 	inst.VT.Lock()
 	t := strings.TrimSpace(inst.VT.Title())
 	inst.VT.Unlock()
 	if t != "" {
+		if at := strings.IndexByte(t, '@'); at >= 0 {
+			if colon := strings.IndexByte(t[at:], ':'); colon >= 0 {
+				pathPart := strings.TrimSpace(t[at+colon+1:])
+				if pathPart == "~" || pathPart == "" {
+					return "~"
+				}
+				return filepath.Base(pathPart)
+			}
+		}
 		return t
+	}
+
+	if wd := inst.WorkingDir(); wd != "" {
+		if home, err := os.UserHomeDir(); err == nil && wd == home {
+			return "~"
+		}
+		return filepath.Base(wd)
 	}
 	if inst.Session != nil {
 		return inst.Session.Title()
@@ -672,7 +703,7 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 						posYInt,
 						int32((x-selStart)*charWidth),
 						int32(charHeight),
-						rl.NewColor(97, 175, 239, 100),
+						SelectionColor,
 					)
 					selStart = -1
 				}
@@ -706,7 +737,7 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 		if drawCursor {
 			cursorX := int32(offsetX) + int32(cursor.X*charWidth)
 			cursorY := int32(offsetY) + int32(cursor.Y*charHeight)
-			cursorColor := rl.NewColor(80, 200, 120, 160)
+			cursorColor := CursorColor
 			if !inst.cursorCfg.Focused {
 				rl.DrawRectangleLines(cursorX, cursorY, int32(charWidth), int32(charHeight), cursorColor)
 			} else {

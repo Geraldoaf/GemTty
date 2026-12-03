@@ -31,9 +31,10 @@ const (
 )
 
 type penState struct {
-	FG   Color
-	BG   Color
-	Attr Attr
+	FG     Color
+	BG     Color
+	Attr   Attr
+	LinkID uint32
 }
 
 func defaultPen() penState {
@@ -140,6 +141,7 @@ const (
 	eventAPC
 	eventOSC
 	eventReset
+	eventBell
 )
 
 type terminalEvent struct {
@@ -169,6 +171,9 @@ type Terminal struct {
 	// OnReset is an optional callback invoked when RIS (ESC c) resets the terminal.
 	OnReset func()
 
+	// OnBell is an optional callback invoked when BEL (0x07) is received.
+	OnBell func()
+
 	cols int
 	rows int
 
@@ -192,6 +197,10 @@ type Terminal struct {
 	cwd   string
 
 	parser parser
+
+	links      map[uint32]string
+	linkByURI  map[string]uint32
+	nextLinkID uint32
 
 	pendingEvents []terminalEvent
 }
@@ -228,6 +237,9 @@ func (t *Terminal) resetState(clearTitleAndCWD bool) {
 	t.gl = 0
 	t.resetTabStops()
 	t.parser.reset()
+	t.links = make(map[uint32]string)
+	t.linkByURI = make(map[string]uint32)
+	t.nextLinkID = 1
 	if clearTitleAndCWD {
 		t.title = ""
 		t.cwd = ""
@@ -239,6 +251,22 @@ func (t *Terminal) resetTabStops() {
 	for i := 8; i < t.cols; i += 8 {
 		t.tabStops[i] = true
 	}
+}
+
+// HyperlinkURI returns the URI associated with an OSC 8 LinkID.
+func (t *Terminal) HyperlinkURI(id uint32) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.HyperlinkURILocked(id)
+}
+
+// HyperlinkURILocked returns the URI associated with an OSC 8 LinkID.
+// Caller must hold t.mu.
+func (t *Terminal) HyperlinkURILocked(id uint32) string {
+	if id == 0 || t.links == nil {
+		return ""
+	}
+	return t.links[id]
 }
 
 // Lock acquires the terminal's mutex. Callers must hold the lock when reading
@@ -270,6 +298,7 @@ func (t *Terminal) Write(p []byte) (int, error) {
 	onAPC := t.OnAPC
 	onOSC := t.OnOSC
 	onReset := t.OnReset
+	onBell := t.OnBell
 	t.mu.Unlock()
 
 	for _, ev := range events {
@@ -293,6 +322,10 @@ func (t *Terminal) Write(p []byte) (int, error) {
 		case eventReset:
 			if onReset != nil {
 				onReset()
+			}
+		case eventBell:
+			if onBell != nil {
+				onBell()
 			}
 		}
 	}
@@ -529,17 +562,19 @@ func (t *Terminal) print(r rune) {
 	attr := t.pen.Attr &^ (AttrWide | AttrWideContinuation)
 	if w == 2 {
 		t.active.cells[y*t.cols+x] = Cell{
-			Char: r,
-			FG:   t.pen.FG,
-			BG:   t.pen.BG,
-			Attr: attr | AttrWide,
+			Char:   r,
+			FG:     t.pen.FG,
+			BG:     t.pen.BG,
+			Attr:   attr | AttrWide,
+			LinkID: t.pen.LinkID,
 		}
 		if x+1 < t.cols {
 			t.active.cells[y*t.cols+x+1] = Cell{
-				Char: 0,
-				FG:   t.pen.FG,
-				BG:   t.pen.BG,
-				Attr: attr | AttrWideContinuation,
+				Char:   0,
+				FG:     t.pen.FG,
+				BG:     t.pen.BG,
+				Attr:   attr | AttrWideContinuation,
+				LinkID: t.pen.LinkID,
 			}
 		}
 		if x+2 >= t.cols {
@@ -550,10 +585,11 @@ func (t *Terminal) print(r rune) {
 		}
 	} else {
 		t.active.cells[y*t.cols+x] = Cell{
-			Char: r,
-			FG:   t.pen.FG,
-			BG:   t.pen.BG,
-			Attr: attr,
+			Char:   r,
+			FG:     t.pen.FG,
+			BG:     t.pen.BG,
+			Attr:   attr,
+			LinkID: t.pen.LinkID,
 		}
 		if x+1 >= t.cols {
 			t.active.curX = t.cols - 1
@@ -567,7 +603,9 @@ func (t *Terminal) print(r rune) {
 func (t *Terminal) execute(b byte) {
 	switch b {
 	case '\a': // BEL
-		// No-op on grid.
+		if t.OnBell != nil {
+			t.pendingEvents = append(t.pendingEvents, terminalEvent{kind: eventBell})
+		}
 	case '\b': // BS
 		t.active.pendingWrap = false
 		if t.active.curX > 0 {
@@ -1351,6 +1389,28 @@ func (t *Terminal) oscDispatch(data []byte) {
 		if payload != "" {
 			t.cwd = payload
 		}
+	case "8":
+		paramSep := strings.IndexByte(payload, ';')
+		if paramSep < 0 {
+			return
+		}
+		uri := payload[paramSep+1:]
+		if uri == "" {
+			t.pen.LinkID = 0
+			return
+		}
+		if existing, ok := t.linkByURI[uri]; ok {
+			t.pen.LinkID = existing
+			return
+		}
+		if len(t.links) >= 4096 {
+			return
+		}
+		id := t.nextLinkID
+		t.nextLinkID++
+		t.links[id] = uri
+		t.linkByURI[uri] = id
+		t.pen.LinkID = id
 	case "52":
 		selSep := strings.IndexByte(payload, ';')
 		if selSep < 0 {

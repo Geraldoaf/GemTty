@@ -63,23 +63,21 @@ func main() {
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(int32(cfg.TargetFPS))
 
-	loadFont := func(size int) rl.Font {
-		f := rl.LoadFontFromMemory(".ttf", fontData, int32(size), getTerminalCodepoints(fontData))
-		rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
-		return f
-	}
-	font := loadFont(cfg.FontSize)
+	fonts := loadFontSet(cfg.FontSize)
 	defer func() {
-		rl.UnloadFont(font)
+		fonts.Unload()
 	}()
 
-	application, err := app.New(cfg, font, loadFont)
+	application, err := app.New(cfg, fonts, loadFontSet)
 	if err != nil {
 		log.Fatal("Falha ao iniciar Gemtty:", err)
 	}
 	defer application.Close()
 
-	for !rl.WindowShouldClose() && !application.ShouldQuit() {
+	for !application.ShouldQuit() {
+		if rl.WindowShouldClose() {
+			application.RequestQuit()
+		}
 		application.Update()
 		application.Draw()
 	}

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
@@ -31,6 +32,9 @@ type resolvedCell struct {
 	bg            rl.Color
 	underline     bool
 	strikethrough bool
+	bold          bool
+	italic        bool
+	wide          bool
 }
 
 type Instance struct {
@@ -63,6 +67,7 @@ type Instance struct {
 	hoverLinkOn    bool
 
 	cursorCfg CursorConfig
+	bellAt    atomic.Int64
 }
 
 func NewInstance(sess session.Stream, cols, rows int) *Instance {
@@ -128,6 +133,17 @@ func (inst *Instance) attachVTCallbacks() {
 			inst.glyphMgr.Clear()
 		}
 	}
+	inst.VT.OnBell = func() {
+		inst.bellAt.Store(time.Now().UnixMilli())
+	}
+}
+
+func (inst *Instance) LastBellTime() time.Time {
+	ms := inst.bellAt.Load()
+	if ms <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(ms)
 }
 
 func (inst *Instance) Exited() bool {
@@ -607,7 +623,7 @@ func (inst *Instance) Resize(cols, rows int) {
 	_ = inst.Session.Resize(rows, cols)
 }
 
-func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, offsetX, offsetY float32) {
+func (inst *Instance) Draw(fonts FontSet, fontSize, charWidth, charHeight int, offsetX, offsetY float32) {
 	inst.SetCellSize(charWidth, charHeight)
 	inst.imgMgr.syncAndUpload()
 	if inst.glyphMgr != nil {
@@ -659,6 +675,9 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 				bg:            bg,
 				underline:     cell.Attr&vt.AttrUnderline != 0,
 				strikethrough: cell.Attr&vt.AttrStrikethrough != 0,
+				bold:          cell.Attr&vt.AttrBold != 0,
+				italic:        cell.Attr&vt.AttrItalic != 0,
+				wide:          cell.Attr&vt.AttrWide != 0,
 			}
 
 			if bg != activeBG {
@@ -688,12 +707,15 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 		x := 0
 		for x < inst.Cols {
 			fg := row[x].fg
+			bold := row[x].bold
+			italic := row[x].italic
+			face, fauxBold := fonts.Select(bold, italic)
 			startX := x
 			inst.lineBuilder.Reset()
 			hasFontGlyphs := false
 
 			ulStart := -1
-			for x < inst.Cols && row[x].fg == fg {
+			for x < inst.Cols && row[x].fg == fg && row[x].bold == bold && row[x].italic == italic {
 				ch := row[x].ch
 				if isGlyphCodepoint(ch) && inst.glyphMgr != nil {
 					if entry, ok := inst.glyphMgr.lookup(ch); ok {
@@ -718,6 +740,16 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 					}
 				} else if isProceduralGlyph(ch) {
 					drawProceduralGlyph(ch, offsetX+float32(x*charWidth), posY, charWidth, charHeight, fg)
+					inst.lineBuilder.WriteByte(' ')
+				} else if ch != ' ' && (row[x].wide || rl.GetGlyphIndex(face, ch) == 0) {
+					drawFont := face
+					if fb, ok := fonts.FindFallback(ch); ok {
+						drawFont = fb
+					}
+					rl.DrawTextCodepoint(drawFont, ch, rl.NewVector2(offsetX+float32(x*charWidth), posY), float32(fontSize), fg)
+					if bold && fauxBold {
+						rl.DrawTextCodepoint(drawFont, ch, rl.NewVector2(offsetX+float32(x*charWidth)+1, posY), float32(fontSize), fg)
+					}
 					inst.lineBuilder.WriteByte(' ')
 				} else {
 					if ch != ' ' {
@@ -754,7 +786,10 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 
 			if hasFontGlyphs {
 				pos := rl.NewVector2(offsetX+float32(startX*charWidth), posY)
-				rl.DrawTextEx(font, inst.lineBuilder.String(), pos, float32(fontSize), 0, fg)
+				rl.DrawTextEx(face, inst.lineBuilder.String(), pos, float32(fontSize), 0, fg)
+				if bold && fauxBold {
+					rl.DrawTextEx(face, inst.lineBuilder.String(), rl.NewVector2(pos.X+1, pos.Y), float32(fontSize), 0, fg)
+				}
 			}
 
 			strikeStart := -1
@@ -1145,6 +1180,22 @@ func (inst *Instance) URLAt(col, row int) (string, int, int) {
 		return "", 0, 0
 	}
 	inst.VT.Lock()
+	cell := inst.visibleCellLocked(col, row)
+	if cell.LinkID != 0 {
+		uri := inst.VT.HyperlinkURILocked(cell.LinkID)
+		if uri != "" {
+			startCol := col
+			for startCol > 0 && inst.visibleCellLocked(startCol-1, row).LinkID == cell.LinkID {
+				startCol--
+			}
+			endCol := col
+			for endCol+1 < inst.Cols && inst.visibleCellLocked(endCol+1, row).LinkID == cell.LinkID {
+				endCol++
+			}
+			inst.VT.Unlock()
+			return uri, startCol, endCol
+		}
+	}
 	rowRunes := make([]rune, inst.Cols)
 	for x := 0; x < inst.Cols; x++ {
 		ch := inst.visibleCellLocked(x, row).Char

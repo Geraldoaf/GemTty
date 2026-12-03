@@ -29,7 +29,8 @@ type shaderPreset struct {
 type App struct {
 	cfg             config.Config
 	font            rl.Font
-	reloadFont      func(int) rl.Font
+	fonts           terminal.FontSet
+	reloadFont      func(int) terminal.FontSet
 	defaultFontSize int
 	charWidth       int
 	charHeight      int
@@ -64,6 +65,8 @@ type App struct {
 	mouseReportBtn     int
 	notifiedPwdPrompt  bool
 	shouldQuit         bool
+	confirmClosePaneID int
+	confirmQuit        bool
 
 	renamingGroupKey string
 	renameBuffer     string
@@ -75,11 +78,12 @@ type App struct {
 	toastUntil time.Time
 }
 
-func New(cfg config.Config, font rl.Font, reloadFont func(int) rl.Font) (*App, error) {
+func New(cfg config.Config, fonts terminal.FontSet, reloadFont func(int) terminal.FontSet) (*App, error) {
 	if _, err := config.EnsureShadersDir(); err != nil {
 		log.Println("Aviso: não foi possível criar diretório de shaders do usuário:", err)
 	}
 
+	font := fonts.Regular
 	glyphSize := rl.MeasureTextEx(font, "M", float32(cfg.FontSize), 0)
 	charWidth, charHeight := int(glyphSize.X), int(glyphSize.Y)
 	if charWidth <= 0 {
@@ -112,6 +116,7 @@ func New(cfg config.Config, font rl.Font, reloadFont func(int) rl.Font) (*App, e
 	application := &App{
 		cfg:                cfg,
 		font:               font,
+		fonts:              fonts,
 		reloadFont:         reloadFont,
 		defaultFontSize:    cfg.FontSize,
 		charWidth:          charWidth,
@@ -459,6 +464,50 @@ func (app *App) focusPane(paneID int) {
 	}
 }
 
+func (app *App) requestClosePane(paneID int) {
+	if pane := app.paneByID[paneID]; pane != nil && pane.instance.IsBusy() {
+		app.confirmClosePaneID = paneID
+		app.confirmQuit = false
+		return
+	}
+	app.closePaneByID(paneID)
+}
+
+func (app *App) RequestQuit() bool {
+	for _, pane := range app.panes {
+		if pane.instance.IsBusy() {
+			app.confirmQuit = true
+			app.confirmClosePaneID = 0
+			return false
+		}
+	}
+	app.shouldQuit = true
+	return true
+}
+
+func (app *App) handleConfirmModalInput() bool {
+	if app.confirmClosePaneID == 0 && !app.confirmQuit {
+		return false
+	}
+	if rl.IsKeyPressed(rl.KeyEscape) || rl.IsKeyPressed(rl.KeyN) {
+		app.confirmClosePaneID = 0
+		app.confirmQuit = false
+		return true
+	}
+	if rl.IsKeyPressed(rl.KeyEnter) || rl.IsKeyPressed(rl.KeyKpEnter) || rl.IsKeyPressed(rl.KeyY) {
+		if app.confirmQuit {
+			app.confirmQuit = false
+			app.shouldQuit = true
+		} else if app.confirmClosePaneID != 0 {
+			id := app.confirmClosePaneID
+			app.confirmClosePaneID = 0
+			app.closePaneByID(id)
+		}
+		return true
+	}
+	return true
+}
+
 func (app *App) closePaneByID(paneID int) {
 	if len(app.panes) <= 1 {
 		return
@@ -522,9 +571,10 @@ func (app *App) applyFontSize(newSize int) {
 	if newSize == app.cfg.FontSize {
 		return
 	}
-	newFont := app.reloadFont(newSize)
-	rl.UnloadFont(app.font)
-	app.font = newFont
+	newFonts := app.reloadFont(newSize)
+	app.fonts.Unload()
+	app.fonts = newFonts
+	app.font = newFonts.Regular
 	app.cfg.FontSize = newSize
 
 	glyphSize := rl.MeasureTextEx(app.font, "M", float32(newSize), 0)
@@ -999,6 +1049,13 @@ func (app *App) handleTilingShortcuts(ctrlHeld, shiftHeld, altHeld bool) bool {
 		}
 		return true
 	}
+	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyX) {
+		if group.tiled && !group.zoomed && layout.SwapParentChildren(group.root, app.activePaneID) {
+			app.resizeAllPanes()
+			app.showToast("Ordem do split invertida")
+		}
+		return true
+	}
 	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyZ) {
 		members := app.groupMembers[group.key]
 		if group.tiled && len(members) > 1 {
@@ -1031,6 +1088,17 @@ func (app *App) handleTilingShortcuts(ctrlHeld, shiftHeld, altHeld bool) bool {
 	if ctrlHeld && altHeld && shiftHeld {
 		if group.tiled && !group.zoomed && layout.AdjustSplitRatio(group.root, app.activePaneID, dir, 0.05) {
 			app.resizeAllPanes()
+		}
+		return true
+	}
+	if !ctrlHeld && altHeld && shiftHeld {
+		if group.tiled && !group.zoomed {
+			panes, _ := group.computeLayout(area, app.cfg.PaneGap, app.activePaneID)
+			if neighborID, found := layout.FindNeighbor(panes, app.activePaneID, dir); found {
+				if layout.SwapPanes(group.root, app.activePaneID, neighborID) {
+					app.resizeAllPanes()
+				}
+			}
 		}
 		return true
 	}
@@ -1116,6 +1184,9 @@ func (app *App) handleVaultAction(act ui.VaultAction) {
 }
 
 func (app *App) Update() {
+	if app.handleConfirmModalInput() {
+		return
+	}
 	select {
 	case err := <-app.vaultUnlockCh:
 		app.vaultModal.Busy = false
@@ -1248,7 +1319,7 @@ func (app *App) Update() {
 		}
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyW) {
-		app.closePaneByID(app.activePaneID)
+		app.requestClosePane(app.activePaneID)
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyS) {
 		if altHeld {
@@ -1461,7 +1532,7 @@ func (app *App) Draw() {
 			app.focusPane(action.SelectedPaneID)
 		}
 		if action.ClosePaneID > 0 {
-			app.closePaneByID(action.ClosePaneID)
+			app.requestClosePane(action.ClosePaneID)
 		}
 		if action.MovePaneID > 0 {
 			if pane := app.paneByID[action.MovePaneID]; pane != nil {
@@ -1507,7 +1578,7 @@ func (app *App) Draw() {
 		paneDraws = append(paneDraws, render.PaneDraw{
 			Bounds: paneLayout.Rect,
 			Draw: func(offsetX, offsetY float32) {
-				targetInst.Draw(app.font, app.cfg.FontSize, app.charWidth, app.charHeight, offsetX, offsetY)
+				targetInst.Draw(app.fonts, app.cfg.FontSize, app.charWidth, app.charHeight, offsetX, offsetY)
 			},
 		})
 	}
@@ -1515,6 +1586,7 @@ func (app *App) Draw() {
 	uniforms := app.buildFrameUniforms(app.activePane(), focusedRect, termBounds)
 	app.pipeline.RenderTerminalPanes(termBounds, paneDraws, uniforms)
 	app.drawPaneBorders(group, paneLayouts, gaps)
+	app.drawVisualBells(paneLayouts)
 
 	render.BeginOverlayBlend()
 	app.searchBar.Draw(app.font, focusedRect)
@@ -1527,6 +1599,7 @@ func (app *App) Draw() {
 		vAct := app.vaultModal.Draw(app.font, app.vault.Exists(), app.vault.IsUnlocked(), app.vault.Entries())
 		app.handleVaultAction(vAct)
 	}
+	app.drawConfirmModal()
 	if sb, ok := app.sessionUI.(*ui.Sidebar); ok && sb.IsPinned {
 		rl.DrawRectangleRoundedLinesEx(termBounds, 0.02, 10, 1.5, rl.NewColor(255, 250, 240, 36))
 	}
@@ -1535,6 +1608,87 @@ func (app *App) Draw() {
 	app.drawToast()
 
 	rl.EndDrawing()
+}
+
+func (app *App) drawVisualBells(panes []layout.PaneBounds) {
+	const bellDuration = 220 * time.Millisecond
+	render.BeginOverlayBlend()
+	defer rl.EndBlendMode()
+	for _, pb := range panes {
+		pane := app.paneByID[pb.PaneID]
+		if pane == nil || pane.instance == nil {
+			continue
+		}
+		lastBell := pane.instance.LastBellTime()
+		if lastBell.IsZero() {
+			continue
+		}
+		elapsed := time.Since(lastBell)
+		if elapsed < 0 || elapsed >= bellDuration {
+			continue
+		}
+		decay := 1.0 - float32(elapsed)/float32(bellDuration)
+		alpha := uint8(180 * decay)
+		col := rl.NewColor(ui.Theme.Accent.R, ui.Theme.Accent.G, ui.Theme.Accent.B, alpha)
+		rl.DrawRectangleLinesEx(pb.Rect, 2.5, col)
+	}
+}
+
+func (app *App) drawConfirmModal() {
+	if app.confirmClosePaneID == 0 && !app.confirmQuit {
+		return
+	}
+	screenW := float32(rl.GetScreenWidth())
+	screenH := float32(rl.GetScreenHeight())
+	rl.DrawRectangle(0, 0, int32(screenW), int32(screenH), rl.NewColor(0, 0, 0, 140))
+
+	boxW, boxH := float32(420), float32(150)
+	boxRect := rl.NewRectangle((screenW-boxW)/2, (screenH-boxH)/2, boxW, boxH)
+	ui.DrawShadow(boxRect, 0.55)
+	rl.DrawRectangleRounded(boxRect, 0.08, 10, ui.Theme.Base)
+	rl.DrawRectangleRoundedLinesEx(boxRect, 0.08, 10, 1.5, ui.Theme.BorderFocus)
+
+	title := "Fechar painel?"
+	msg := "Existe um processo em execucao neste painel."
+	if app.confirmQuit {
+		title = "Sair do Gemtty?"
+		msg = "Existem processos em execucao em abas abertas."
+	}
+	rl.DrawTextEx(app.font, title, rl.NewVector2(boxRect.X+22, boxRect.Y+20), 18, 0, ui.Theme.TextPrimary)
+	rl.DrawTextEx(app.font, msg, rl.NewVector2(boxRect.X+22, boxRect.Y+52), 14, 0, ui.Theme.TextMuted)
+
+	mouse := rl.GetMousePosition()
+	btnW, btnH := float32(110), float32(34)
+	cancelRect := rl.NewRectangle(boxRect.X+boxW-btnW*2-34, boxRect.Y+boxH-btnH-18, btnW, btnH)
+	confirmRect := rl.NewRectangle(boxRect.X+boxW-btnW-20, boxRect.Y+boxH-btnH-18, btnW, btnH)
+
+	cancelBg := ui.Theme.Surface1
+	if rl.CheckCollisionPointRec(mouse, cancelRect) {
+		cancelBg = ui.Theme.Surface2
+		if rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+			app.confirmClosePaneID = 0
+			app.confirmQuit = false
+		}
+	}
+	rl.DrawRectangleRounded(cancelRect, 0.2, 8, cancelBg)
+	rl.DrawTextEx(app.font, "Cancelar (N)", rl.NewVector2(cancelRect.X+12, cancelRect.Y+9), 13, 0, ui.Theme.TextPrimary)
+
+	confirmBg := ui.Theme.Danger
+	if rl.CheckCollisionPointRec(mouse, confirmRect) {
+		confirmBg.A = 220
+		if rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+			if app.confirmQuit {
+				app.confirmQuit = false
+				app.shouldQuit = true
+			} else if app.confirmClosePaneID != 0 {
+				id := app.confirmClosePaneID
+				app.confirmClosePaneID = 0
+				app.closePaneByID(id)
+			}
+		}
+	}
+	rl.DrawRectangleRounded(confirmRect, 0.2, 8, confirmBg)
+	rl.DrawTextEx(app.font, "Fechar (Y)", rl.NewVector2(confirmRect.X+18, confirmRect.Y+9), 13, 0, ui.Theme.Base)
 }
 
 func (app *App) drawToast() {

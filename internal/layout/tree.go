@@ -313,6 +313,47 @@ func ToggleParentAxis(root *Node, targetPaneID int) bool {
 	return true
 }
 
+// SwapParentChildren inverte a ordem dos filhos (First <-> Second) do split pai de targetPaneID.
+func SwapParentChildren(root *Node, targetPaneID int) bool {
+	parent := findParentNode(root, targetPaneID)
+	if parent == nil {
+		return false
+	}
+	parent.First, parent.Second = parent.Second, parent.First
+	parent.Ratio = clampRatio(1 - parent.Ratio)
+	return true
+}
+
+// SwapPanes troca as posições de dois painéis folha na árvore BSP.
+func SwapPanes(root *Node, paneA, paneB int) bool {
+	if root == nil || paneA == paneB {
+		return false
+	}
+	leafA := findLeafNode(root, paneA)
+	leafB := findLeafNode(root, paneB)
+	if leafA == nil || leafB == nil {
+		return false
+	}
+	leafA.PaneID, leafB.PaneID = leafB.PaneID, leafA.PaneID
+	return true
+}
+
+func findLeafNode(node *Node, targetPaneID int) *Node {
+	if node == nil {
+		return nil
+	}
+	if node.IsLeaf() {
+		if node.PaneID == targetPaneID {
+			return node
+		}
+		return nil
+	}
+	if found := findLeafNode(node.First, targetPaneID); found != nil {
+		return found
+	}
+	return findLeafNode(node.Second, targetPaneID)
+}
+
 // AdjustSplitRatio ajusta a proporção do split ancestral correspondente à direção pedida.
 func AdjustSplitRatio(root *Node, targetPaneID int, dir Direction, step float32) bool {
 	desiredAxis := AxisVertical

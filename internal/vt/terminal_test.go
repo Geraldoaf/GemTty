@@ -400,6 +400,33 @@ func TestOSCAndIgnoredStrings(t *testing.T) {
 	}
 }
 
+func TestOSC8AndBell(t *testing.T) {
+	term := New(30, 5)
+	bellCount := 0
+	term.OnBell = func() {
+		bellCount++
+	}
+
+	_, _ = term.Write([]byte("hi \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ !\a"))
+	if bellCount != 1 {
+		t.Fatalf("bellCount = %d, want 1", bellCount)
+	}
+
+	term.Lock()
+	cPlain := term.Cell(0, 0)
+	cLink := term.Cell(4, 0)
+	cAfter := term.Cell(8, 0)
+	uri := term.HyperlinkURILocked(cLink.LinkID)
+	term.Unlock()
+
+	if cPlain.LinkID != 0 || cAfter.LinkID != 0 {
+		t.Fatalf("plain cells should have LinkID 0, got %d and %d", cPlain.LinkID, cAfter.LinkID)
+	}
+	if cLink.LinkID == 0 || uri != "https://example.com" {
+		t.Fatalf("link cell got (LinkID=%d, uri=%q), want non-zero and %q", cLink.LinkID, uri, "https://example.com")
+	}
+}
+
 func TestDECSCRCAndReplies(t *testing.T) {
 	term := New(20, 10)
 	var replies [][]byte

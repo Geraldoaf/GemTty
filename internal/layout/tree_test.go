@@ -80,3 +80,31 @@ func TestToggleParentAxisAndAdjustRatio(t *testing.T) {
 		t.Fatalf("Ratio esperado ~0.60, obtido %v", root.Ratio)
 	}
 }
+
+func TestSwapParentChildrenAndSwapPanes(t *testing.T) {
+	area := rl.NewRectangle(0, 0, 1000, 600)
+	root := NewLeaf(1)
+	root, _ = SplitDwindle(root, 1, 2, area, 0)
+	root.Ratio = 0.3
+
+	if !SwapParentChildren(root, 1) {
+		t.Fatalf("SwapParentChildren deveria retornar true")
+	}
+	if root.First.PaneID != 2 || root.Second.PaneID != 1 {
+		t.Fatalf("esperado First=2, Second=1; obtido First=%d, Second=%d", root.First.PaneID, root.Second.PaneID)
+	}
+	if root.Ratio < 0.69 || root.Ratio > 0.71 {
+		t.Fatalf("Ratio esperado ~0.70, obtido %v", root.Ratio)
+	}
+
+	root, _ = SplitDwindle(root, 1, 3, area, 0)
+	if !SwapPanes(root, 2, 3) {
+		t.Fatalf("SwapPanes(2, 3) deveria retornar true")
+	}
+	if root.First.PaneID != 3 {
+		t.Fatalf("esperado First=3 após SwapPanes, obtido %d", root.First.PaneID)
+	}
+	if SwapPanes(root, 2, 2) || SwapPanes(root, 2, 99) {
+		t.Fatalf("SwapPanes deveria retornar false para IDs iguais ou inexistentes")
+	}
+}

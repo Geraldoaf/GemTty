@@ -86,10 +86,11 @@ const (
 
 // Cell represents a single character cell on the terminal grid.
 type Cell struct {
-	Char rune
-	FG   Color
-	BG   Color
-	Attr Attr
+	Char   rune
+	FG     Color
+	BG     Color
+	Attr   Attr
+	LinkID uint32
 }
 
 func blankCell(fg, bg Color) Cell {

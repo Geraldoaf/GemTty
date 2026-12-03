@@ -21,20 +21,27 @@ const (
 type imageCommand struct {
 	Protocol            imageProtocol
 	Base64Data          []byte
-	Action              byte // Kitty: 'T', 't', 'p', 'd'
+	Action              byte // Kitty: 'T', 't', 'p', 'd', 'q'
 	Format              int  // Kitty: 100 (PNG), 32 (RGBA), 24 (RGB)
+	Compression         byte // Kitty 'o': 0 (none), 'z' (zlib)
+	Transmission        byte // Kitty 't': 'd' (direct), 'f' (file), 't' (temp file)
 	SrcWidth            int  // Kitty: 's' (pixels para raw RGB/RGBA)
 	SrcHeight           int  // Kitty: 'v'
+	CropX               int  // Kitty: 'x' (crop origin X em pixels)
+	CropY               int  // Kitty: 'y' (crop origin Y em pixels)
+	CropW               int  // Kitty: 'w' (crop width em pixels)
+	CropH               int  // Kitty: 'h' (crop height em pixels)
 	Cols                int  // Largura desejada em colunas (0 = auto)
 	Rows                int  // Altura desejada em linhas (0 = auto)
 	WidthSpec           string
 	HeightSpec          string
 	PreserveAspectRatio bool
 	ImageID             uint32
-	DeleteTarget        byte // Kitty 'd': 'a', 'i'
-	NoMoveCursor        bool // Kitty 'C'=1
-	ZIndex              int  // Kitty 'z'
-	Quiet               int  // Kitty 'q'
+	PlacementID         uint32 // Kitty 'p'
+	DeleteTarget        byte   // Kitty 'd': 'a', 'i', 'p', 'c'
+	NoMoveCursor        bool   // Kitty 'C'=1
+	ZIndex              int    // Kitty 'z'
+	Quiet               int    // Kitty 'q'
 }
 
 type parserState uint8
@@ -270,17 +277,19 @@ func (parser *streamParser) finishOSC1337(onImage func(imageCommand)) {
 		parser.payloadBuf.Reset()
 		return
 	}
-	raw := parser.payloadBuf.Bytes()
+	parseOSC1337File(parser.payloadBuf.Bytes(), onImage)
+	parser.payloadBuf.Reset()
+}
+
+func parseOSC1337File(raw []byte, onImage func(imageCommand)) {
 	colonIdx := bytes.IndexByte(raw, ':')
 	if colonIdx < 0 {
-		parser.payloadBuf.Reset()
 		return
 	}
 
 	paramsStr := string(raw[:colonIdx])
 	b64Copy := make([]byte, len(raw)-colonIdx-1)
 	copy(b64Copy, raw[colonIdx+1:])
-	parser.payloadBuf.Reset()
 
 	cmd := imageCommand{
 		Protocol:            protoITerm2,
@@ -314,16 +323,23 @@ func (parser *streamParser) finishOSC1337(onImage func(imageCommand)) {
 	onImage(cmd)
 }
 
+func (parser *streamParser) resetKittyChunk() {
+	parser.kittyChunkData.Reset()
+	parser.kittyInChunk = false
+	parser.kittyChunkCtrl = nil
+}
+
 func (parser *streamParser) finishKittyAPC(onImage func(imageCommand)) {
 	if parser.overflow {
 		parser.payloadBuf.Reset()
-		parser.kittyChunkData.Reset()
-		parser.kittyInChunk = false
-		parser.kittyChunkCtrl = nil
+		parser.resetKittyChunk()
 		return
 	}
+	parser.handleKittyAPC(parser.payloadBuf.Bytes(), onImage)
+	parser.payloadBuf.Reset()
+}
 
-	raw := parser.payloadBuf.Bytes()
+func (parser *streamParser) handleKittyAPC(raw []byte, onImage func(imageCommand)) {
 	semiIdx := bytes.IndexByte(raw, ';')
 	var ctrlStr string
 	var b64Part []byte
@@ -358,11 +374,8 @@ func (parser *streamParser) finishKittyAPC(onImage func(imageCommand)) {
 		if parser.kittyChunkData.Len()+len(b64Part) <= maxImagePayloadBytes {
 			parser.kittyChunkData.Write(b64Part)
 		} else {
-			parser.kittyChunkData.Reset()
-			parser.kittyInChunk = false
-			parser.kittyChunkCtrl = nil
+			parser.resetKittyChunk()
 		}
-		parser.payloadBuf.Reset()
 		return
 	}
 
@@ -377,20 +390,18 @@ func (parser *streamParser) finishKittyAPC(onImage func(imageCommand)) {
 			b64Final = make([]byte, parser.kittyChunkData.Len())
 			copy(b64Final, parser.kittyChunkData.Bytes())
 		}
-		parser.kittyChunkData.Reset()
-		parser.kittyInChunk = false
-		parser.kittyChunkCtrl = nil
+		parser.resetKittyChunk()
 	} else {
 		b64Final = make([]byte, len(b64Part))
 		copy(b64Final, b64Part)
 	}
-	parser.payloadBuf.Reset()
 
 	cmd := imageCommand{
-		Protocol:   protoKitty,
-		Base64Data: b64Final,
-		Action:     'T',
-		Format:     32,
+		Protocol:     protoKitty,
+		Base64Data:   b64Final,
+		Action:       'T',
+		Format:       32,
+		Transmission: 'd',
 	}
 
 	if actionVal, ok := ctrl["a"]; ok && len(actionVal) > 0 {
@@ -399,11 +410,29 @@ func (parser *streamParser) finishKittyAPC(onImage func(imageCommand)) {
 	if formatVal, ok := ctrl["f"]; ok {
 		cmd.Format, _ = strconv.Atoi(formatVal)
 	}
+	if compVal, ok := ctrl["o"]; ok && len(compVal) > 0 {
+		cmd.Compression = compVal[0]
+	}
+	if transVal, ok := ctrl["t"]; ok && len(transVal) > 0 {
+		cmd.Transmission = transVal[0]
+	}
 	if srcWidthVal, ok := ctrl["s"]; ok {
 		cmd.SrcWidth, _ = strconv.Atoi(srcWidthVal)
 	}
 	if srcHeightVal, ok := ctrl["v"]; ok {
 		cmd.SrcHeight, _ = strconv.Atoi(srcHeightVal)
+	}
+	if cropXVal, ok := ctrl["x"]; ok {
+		cmd.CropX, _ = strconv.Atoi(cropXVal)
+	}
+	if cropYVal, ok := ctrl["y"]; ok {
+		cmd.CropY, _ = strconv.Atoi(cropYVal)
+	}
+	if cropWVal, ok := ctrl["w"]; ok {
+		cmd.CropW, _ = strconv.Atoi(cropWVal)
+	}
+	if cropHVal, ok := ctrl["h"]; ok {
+		cmd.CropH, _ = strconv.Atoi(cropHVal)
 	}
 	if colsVal, ok := ctrl["c"]; ok {
 		cmd.Cols, _ = strconv.Atoi(colsVal)
@@ -414,6 +443,10 @@ func (parser *streamParser) finishKittyAPC(onImage func(imageCommand)) {
 	if idStr, ok := ctrl["i"]; ok {
 		idVal, _ := strconv.ParseUint(idStr, 10, 32)
 		cmd.ImageID = uint32(idVal)
+	}
+	if pidStr, ok := ctrl["p"]; ok {
+		pidVal, _ := strconv.ParseUint(pidStr, 10, 32)
+		cmd.PlacementID = uint32(pidVal)
 	}
 	if deleteVal, ok := ctrl["d"]; ok && len(deleteVal) > 0 {
 		cmd.DeleteTarget = deleteVal[0]

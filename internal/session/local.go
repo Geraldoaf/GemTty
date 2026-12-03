@@ -53,8 +53,14 @@ func newLocalSession(rows, cols int, shell, workDir string) (*localSession, erro
 	if initialDir != "" {
 		cmd.Dir = initialDir
 	}
-	// Informa aos programas (vim, htop, ls) que suportamos 256 cores
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "GESH_ACTIVE=") {
+			continue
+		}
+		env = append(env, e)
+	}
+	cmd.Env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
 		Rows: uint16(rows),

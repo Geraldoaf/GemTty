@@ -1,8 +1,9 @@
 package terminal
 
 import (
+	"gemtty/internal/vt"
+
 	rl "github.com/gen2brain/raylib-go/raylib"
-	"github.com/hinshun/vt10x"
 )
 
 var (
@@ -49,29 +50,31 @@ var ansiPalette = [16]rl.Color{
 	rl.NewColor(255, 255, 255, 255), // 15: White
 }
 
-func vtColorToRaylib(vtColor vt10x.Color, isBG bool) rl.Color {
-	if vtColor == vt10x.DefaultFG {
+func vtColorToRaylib(c vt.Color, isBG bool) rl.Color {
+	if c.IsDefaultFG() {
 		return DefaultFGColor
 	}
-	if vtColor == vt10x.DefaultBG {
+	if c.IsDefaultBG() {
 		return DefaultBGColor
 	}
-	if vtColor < 16 {
-		return ansiPalette[vtColor]
-	}
-	if vtColor < 232 {
-		cubeIndex := int(vtColor - 16)
-		red := xtermCubeLevels[cubeIndex/36]
-		green := xtermCubeLevels[(cubeIndex/6)%6]
-		blue := xtermCubeLevels[cubeIndex%6]
-		return rl.NewColor(red, green, blue, 255)
-	}
-	if vtColor < 256 {
-		gray := uint8(8 + int(vtColor-232)*10)
+	if c.IsIndexed() {
+		idx := c.Index()
+		if idx < 16 {
+			return ansiPalette[idx]
+		}
+		if idx < 232 {
+			cubeIndex := int(idx - 16)
+			red := xtermCubeLevels[cubeIndex/36]
+			green := xtermCubeLevels[(cubeIndex/6)%6]
+			blue := xtermCubeLevels[cubeIndex%6]
+			return rl.NewColor(red, green, blue, 255)
+		}
+		gray := uint8(8 + int(idx-232)*10)
 		return rl.NewColor(gray, gray, gray, 255)
 	}
-	if vtColor < vt10x.DefaultFG {
-		return rl.NewColor(uint8((vtColor>>16)&0xFF), uint8((vtColor>>8)&0xFF), uint8(vtColor&0xFF), 255)
+	if c.IsRGB() {
+		r, g, b := c.RGB()
+		return rl.NewColor(r, g, b, 255)
 	}
 	if isBG {
 		return DefaultBGColor

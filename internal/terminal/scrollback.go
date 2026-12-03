@@ -1,14 +1,14 @@
 package terminal
 
-import "github.com/hinshun/vt10x"
+import "gemtty/internal/vt"
 
 const DefaultScrollbackCap = 5000
 
 type scrollCell struct {
 	Char rune
-	FG   vt10x.Color
-	BG   vt10x.Color
-	Mode int16
+	FG   vt.Color
+	BG   vt.Color
+	Attr vt.Attr
 }
 
 type Scrollback struct {

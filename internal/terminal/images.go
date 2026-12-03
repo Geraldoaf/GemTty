@@ -2,8 +2,10 @@ package terminal
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"gemtty/internal/render"
 	"hash/fnv"
 	"image"
@@ -11,6 +13,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -26,14 +29,15 @@ const (
 )
 
 type terminalImage struct {
-	id         uint64
-	kittyID    uint32
-	altScreen  bool
-	col        int
-	row        int
-	widthCols  int
-	heightRows int
-	zIndex     int
+	id          uint64
+	kittyID     uint32
+	placementID uint32
+	altScreen   bool
+	col         int
+	row         int
+	widthCols   int
+	heightRows  int
+	zIndex      int
 
 	cacheKey uint64
 	pixelW   int
@@ -56,6 +60,10 @@ type decodeJob struct {
 	raw         []byte
 	format      int // 0 = auto (PNG/JPG/GIF), 32 = RGBA, 24 = RGB
 	srcW, srcH  int
+	cropX       int
+	cropY       int
+	cropW       int
+	cropH       int
 	targetW     int
 	targetH     int
 }
@@ -220,6 +228,10 @@ func (m *imageManager) eraseAbove(altScreen bool, toRow int) {
 	m.enqueueRelease(toRelease)
 }
 
+func (m *imageManager) deleteAll() {
+	m.deleteByKittyID(0)
+}
+
 func (m *imageManager) deleteByKittyID(id uint32) {
 	var toRelease []uint64
 
@@ -239,6 +251,76 @@ func (m *imageManager) deleteByKittyID(id uint32) {
 		m.transmitted = make(map[uint32]transmittedAsset)
 	} else {
 		delete(m.transmitted, id)
+	}
+	m.mu.Unlock()
+
+	m.enqueueRelease(toRelease)
+}
+
+func (m *imageManager) deleteByPlacement(imageID, placementID uint32, freeIfUnused bool) {
+	var toRelease []uint64
+
+	m.mu.Lock()
+	kept := m.images[:0]
+	remainingForID := false
+	for _, img := range m.images {
+		match := false
+		if imageID > 0 && placementID > 0 {
+			match = img.kittyID == imageID && img.placementID == placementID
+		} else if imageID > 0 {
+			match = img.kittyID == imageID
+		} else if placementID > 0 {
+			match = img.placementID == placementID
+		}
+		if match {
+			if img.loaded {
+				toRelease = append(toRelease, img.cacheKey)
+			}
+			continue
+		}
+		if imageID > 0 && img.kittyID == imageID {
+			remainingForID = true
+		}
+		kept = append(kept, img)
+	}
+	m.images = kept
+	if freeIfUnused && imageID > 0 && !remainingForID {
+		delete(m.transmitted, imageID)
+	}
+	m.mu.Unlock()
+
+	m.enqueueRelease(toRelease)
+}
+
+func (m *imageManager) deleteAtCursor(altScreen bool, curX, curY int, freeIfUnused bool) {
+	var toRelease []uint64
+	candidateIDs := make(map[uint32]struct{})
+
+	m.mu.Lock()
+	kept := m.images[:0]
+	for _, img := range m.images {
+		intersects := img.altScreen == altScreen &&
+			curX >= img.col && curX < img.col+img.widthCols &&
+			curY >= img.row && curY < img.row+img.heightRows
+		if intersects {
+			if img.loaded {
+				toRelease = append(toRelease, img.cacheKey)
+			}
+			if img.kittyID > 0 {
+				candidateIDs[img.kittyID] = struct{}{}
+			}
+			continue
+		}
+		kept = append(kept, img)
+	}
+	m.images = kept
+	if freeIfUnused && len(candidateIDs) > 0 {
+		for _, img := range m.images {
+			delete(candidateIDs, img.kittyID)
+		}
+		for id := range candidateIDs {
+			delete(m.transmitted, id)
+		}
 	}
 	m.mu.Unlock()
 
@@ -279,7 +361,11 @@ func (m *imageManager) addPlacement(
 	cellW, cellH int,
 	altScreen bool,
 ) (heightRows int, moveCursor bool) {
-	wCols, hRows := computePlacementGrid(cmd, srcW, srcH, termCols, termRows, cellW, cellH)
+	effW, effH, ok := effectiveCropDims(cmd, srcW, srcH)
+	if !ok {
+		return 0, false
+	}
+	wCols, hRows := computePlacementGrid(cmd, effW, effH, termCols, termRows, cellW, cellH)
 	if wCols < 1 {
 		wCols = 1
 	}
@@ -290,21 +376,37 @@ func (m *imageManager) addPlacement(
 	targetW := wCols * cellW
 	targetH := hRows * cellH
 
+	var toRelease []uint64
 	m.mu.Lock()
+	if cmd.Protocol == protoKitty && cmd.PlacementID > 0 {
+		kept := m.images[:0]
+		for _, existing := range m.images {
+			if existing.altScreen == altScreen && existing.kittyID == cmd.ImageID && existing.placementID == cmd.PlacementID {
+				if existing.loaded {
+					toRelease = append(toRelease, existing.cacheKey)
+				}
+				continue
+			}
+			kept = append(kept, existing)
+		}
+		m.images = kept
+	}
 	m.nextID++
 	pid := m.nextID
 	img := &terminalImage{
-		id:         pid,
-		kittyID:    cmd.ImageID,
-		altScreen:  altScreen,
-		col:        col,
-		row:        row,
-		widthCols:  wCols,
-		heightRows: hRows,
-		zIndex:     cmd.ZIndex,
+		id:          pid,
+		kittyID:     cmd.ImageID,
+		placementID: cmd.PlacementID,
+		altScreen:   altScreen,
+		col:         col,
+		row:         row,
+		widthCols:   wCols,
+		heightRows:  hRows,
+		zIndex:      cmd.ZIndex,
 	}
 	m.images = append(m.images, img)
 	m.mu.Unlock()
+	m.enqueueRelease(toRelease)
 
 	job := decodeJob{
 		placementID: pid,
@@ -312,6 +414,10 @@ func (m *imageManager) addPlacement(
 		format:      cmd.Format,
 		srcW:        srcW,
 		srcH:        srcH,
+		cropX:       cmd.CropX,
+		cropY:       cmd.CropY,
+		cropW:       cmd.CropW,
+		cropH:       cmd.CropH,
 		targetW:     targetW,
 		targetH:     targetH,
 	}
@@ -457,12 +563,58 @@ func decodeBase64Payload(b64 []byte) ([]byte, error) {
 	return out[:n], nil
 }
 
+func decompressZlib(data []byte) ([]byte, error) {
+	r, err := zlib.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	out, err := io.ReadAll(io.LimitReader(r, maxImagePayloadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxImagePayloadBytes {
+		return nil, fmt.Errorf("zlib payload exceeded limit")
+	}
+	return out, nil
+}
+
+func effectiveCropDims(cmd imageCommand, srcW, srcH int) (int, int, bool) {
+	if srcW <= 0 || srcH <= 0 {
+		return 0, 0, false
+	}
+	if cmd.Protocol != protoKitty || (cmd.CropX == 0 && cmd.CropY == 0 && cmd.CropW == 0 && cmd.CropH == 0) {
+		return srcW, srcH, true
+	}
+	cx := clampInt(cmd.CropX, 0, srcW)
+	cy := clampInt(cmd.CropY, 0, srcH)
+	cw := cmd.CropW
+	if cw <= 0 || cx+cw > srcW {
+		cw = srcW - cx
+	}
+	ch := cmd.CropH
+	if ch <= 0 || cy+ch > srcH {
+		ch = srcH - cy
+	}
+	if cw <= 0 || ch <= 0 {
+		return 0, 0, false
+	}
+	return cw, ch, true
+}
+
 func probeImageDimensions(raw []byte, cmd imageCommand) (int, int, bool) {
 	if cmd.Protocol == protoKitty && (cmd.Format == 32 || cmd.Format == 24) {
-		if cmd.SrcWidth > 0 && cmd.SrcHeight > 0 {
-			return cmd.SrcWidth, cmd.SrcHeight, true
+		if cmd.SrcWidth <= 0 || cmd.SrcHeight <= 0 || cmd.SrcWidth > 16384 || cmd.SrcHeight > 16384 {
+			return 0, 0, false
 		}
-		return 0, 0, false
+		bpp := 4
+		if cmd.Format == 24 {
+			bpp = 3
+		}
+		if len(raw) < cmd.SrcWidth*cmd.SrcHeight*bpp {
+			return 0, 0, false
+		}
+		return cmd.SrcWidth, cmd.SrcHeight, true
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
@@ -491,7 +643,18 @@ func computePlacementGrid(cmd imageCommand, srcW, srcH, termCols, termRows, cell
 
 	switch {
 	case wCols > 0 && hRows > 0:
-		// Ambos definidos explicitamente
+		if cmd.Protocol == protoITerm2 && cmd.PreserveAspectRatio {
+			boxPxW := float64(wCols * cellW)
+			boxPxH := float64(hRows * cellH)
+			boxAspect := boxPxW / boxPxH
+			if boxAspect > aspect {
+				pxW := boxPxH * aspect
+				wCols = clampInt(int(math.Ceil(pxW/float64(cellW))), 1, wCols)
+			} else if boxAspect < aspect {
+				pxH := boxPxW / aspect
+				hRows = clampInt(int(math.Ceil(pxH/float64(cellH))), 1, hRows)
+			}
+		}
 	case wCols > 0:
 		pxW := float64(wCols * cellW)
 		pxH := pxW / aspect
@@ -521,7 +684,8 @@ func computePlacementGrid(cmd imageCommand, srcW, srcH, termCols, termRows, cell
 			hRows = int(math.Max(1, math.Round(float64(hRows)*scale)))
 		}
 	}
-	if hRows > maxRows && cmd.HeightSpec == "" && cmd.Rows == 0 {
+	hasExplicitHeight := (cmd.HeightSpec != "" && !strings.EqualFold(strings.TrimSpace(cmd.HeightSpec), "auto")) || cmd.Rows > 0
+	if hRows > maxRows && !hasExplicitHeight {
 		scale := float64(maxRows) / float64(hRows)
 		hRows = maxRows
 		if cmd.PreserveAspectRatio || cmd.Protocol == protoKitty {
@@ -533,6 +697,7 @@ func computePlacementGrid(cmd imageCommand, srcW, srcH, termCols, termRows, cell
 }
 
 func parseITermDimension(spec string, termCells, cellPx int) int {
+	spec = strings.TrimSpace(strings.ToLower(spec))
 	if spec == "" || spec == "auto" {
 		return 0
 	}
@@ -557,11 +722,15 @@ func parseITermDimension(spec string, termCells, cellPx int) int {
 	return val
 }
 
-func computeCacheKey(raw []byte, targetW, targetH int) uint64 {
+func computeCacheKey(raw []byte, cropX, cropY, cropW, cropH, targetW, targetH int) uint64 {
 	h := fnv.New64a()
-	var dimBuf [8]byte
-	binary.LittleEndian.PutUint32(dimBuf[0:4], uint32(targetW))
-	binary.LittleEndian.PutUint32(dimBuf[4:8], uint32(targetH))
+	var dimBuf [24]byte
+	binary.LittleEndian.PutUint32(dimBuf[0:4], uint32(cropX))
+	binary.LittleEndian.PutUint32(dimBuf[4:8], uint32(cropY))
+	binary.LittleEndian.PutUint32(dimBuf[8:12], uint32(cropW))
+	binary.LittleEndian.PutUint32(dimBuf[12:16], uint32(cropH))
+	binary.LittleEndian.PutUint32(dimBuf[16:20], uint32(targetW))
+	binary.LittleEndian.PutUint32(dimBuf[20:24], uint32(targetH))
 	h.Write(dimBuf[:])
 	h.Write(raw)
 	sum := h.Sum64()
@@ -621,6 +790,28 @@ func processDecodeJob(job decodeJob) decodedResult {
 
 	srcW := nrgba.Rect.Dx()
 	srcH := nrgba.Rect.Dy()
+
+	if job.cropX > 0 || job.cropY > 0 || job.cropW > 0 || job.cropH > 0 {
+		cx := clampInt(job.cropX, 0, srcW)
+		cy := clampInt(job.cropY, 0, srcH)
+		cw := job.cropW
+		if cw <= 0 || cx+cw > srcW {
+			cw = srcW - cx
+		}
+		ch := job.cropH
+		if ch <= 0 || cy+ch > srcH {
+			ch = srcH - cy
+		}
+		if cw <= 0 || ch <= 0 {
+			return decodedResult{placementID: job.placementID, ok: false}
+		}
+		cropped := image.NewNRGBA(image.Rect(0, 0, cw, ch))
+		draw.Draw(cropped, cropped.Bounds(), nrgba, image.Pt(cx, cy), draw.Src)
+		nrgba = cropped
+		srcW = cw
+		srcH = ch
+	}
+
 	outW, outH := srcW, srcH
 	var outPixels []byte
 
@@ -633,7 +824,7 @@ func processDecodeJob(job decodeJob) decodedResult {
 
 	return decodedResult{
 		placementID: job.placementID,
-		cacheKey:    computeCacheKey(job.raw, outW, outH),
+		cacheKey:    computeCacheKey(job.raw, job.cropX, job.cropY, job.cropW, job.cropH, outW, outH),
 		pixelW:      outW,
 		pixelH:      outH,
 		pixels:      outPixels,
@@ -688,6 +879,16 @@ func downscaleBilinearNRGBA(src *image.NRGBA, dstW, dstH int) []byte {
 		}
 	}
 	return dst
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 func maxInt(a, b int) int {

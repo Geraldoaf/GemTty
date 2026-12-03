@@ -9,6 +9,7 @@ import (
 	"gemtty/internal/terminal"
 	"gemtty/internal/ui"
 	"gemtty/internal/vault"
+	"gemtty/internal/vt"
 	"log"
 	"math"
 	"os/exec"
@@ -18,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
-	"github.com/hinshun/vt10x"
 )
 
 type shaderPreset struct {
@@ -1305,7 +1305,7 @@ func (app *App) Update() {
 		focused := app.activePane()
 		if focused != nil && focused.instance != nil {
 			focused.instance.VT.Lock()
-			appCursor := focused.instance.VT.Mode()&vt10x.ModeAppCursor != 0
+			appCursor := focused.instance.VT.Mode()&vt.ModeAppCursor != 0
 			focused.instance.VT.Unlock()
 			if terminal.HandleInput(focused.instance.Session, appCursor, focused.instance.BracketedPaste()) {
 				focused.instance.ResetScroll()
@@ -1329,13 +1329,13 @@ func (app *App) buildFrameUniforms(pane *paneState, paneRect, termBounds rl.Rect
 	if pane != nil && pane.instance != nil {
 		pane.instance.VT.Lock()
 		curVisible := pane.instance.VT.CursorVisible()
-		cur := pane.instance.VT.Cursor()
+		curX, curY := pane.instance.VT.Cursor()
 		pane.instance.VT.Unlock()
 
 		if curVisible {
 			curRect = rl.NewRectangle(
-				(paneRect.X-termBounds.X)+10+float32(cur.X*app.charWidth),
-				(paneRect.Y-termBounds.Y)+6+float32(cur.Y*app.charHeight),
+				(paneRect.X-termBounds.X)+10+float32(curX*app.charWidth),
+				(paneRect.Y-termBounds.Y)+6+float32(curY*app.charHeight),
 				float32(app.charWidth),
 				float32(app.charHeight),
 			)

@@ -4,21 +4,13 @@ import (
 	"bytes"
 	"fmt"
 	"gemtty/internal/session"
+	"gemtty/internal/vt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
-	"github.com/hinshun/vt10x"
-)
-
-const (
-	attrReverse       int16 = 1 << 0
-	attrUnderline     int16 = 1 << 1
-	attrBold          int16 = 1 << 2
-	attrDim           int16 = 1 << 3
-	attrStrikethrough int16 = 1 << 5
 )
 
 type SearchMatch struct {
@@ -43,20 +35,18 @@ type resolvedCell struct {
 
 type Instance struct {
 	Session     session.Stream
-	VT          vt10x.Terminal
+	VT          *vt.Terminal
 	Cols        int
 	Rows        int
 	charW       atomic.Int32
 	charH       atomic.Int32
-	lineBuilder    strings.Builder
-	rowBuf         []resolvedCell
+	lineBuilder strings.Builder
+	rowBuf      []resolvedCell
 	parser         *streamParser
 	imgMgr         *imageManager
+	glyphMgr       *glyphManager
+	lastByteWasEsc bool
 	exited         atomic.Bool
-	bracketedPaste atomic.Bool
-	mouseReporting atomic.Bool
-	mouseSGR       atomic.Bool
-	mouseMotion    atomic.Bool
 	passwordPrompt atomic.Bool
 	promptTail     string
 	selection      Selection
@@ -78,15 +68,17 @@ type Instance struct {
 func NewInstance(sess session.Stream, cols, rows int) *Instance {
 	inst := &Instance{
 		Session:    sess,
-		VT:         vt10x.New(vt10x.WithSize(cols, rows)),
+		VT:         vt.New(cols, rows),
 		Cols:       cols,
 		Rows:       rows,
 		rowBuf:     make([]resolvedCell, cols),
 		parser:     newStreamParser(),
 		imgMgr:     newImageManager(),
+		glyphMgr:   newGlyphManager(),
 		scrollback: NewScrollback(DefaultScrollbackCap),
 		cursorCfg:  CursorConfig{Style: "block", Blink: true, Focused: true},
 	}
+	inst.attachVTCallbacks()
 	inst.charW.Store(10)
 	inst.charH.Store(20)
 
@@ -98,11 +90,44 @@ func NewInstance(sess session.Stream, cols, rows int) *Instance {
 			if err != nil {
 				return
 			}
-			inst.parser.Feed(buf[:n], inst.writeVT, inst.handleImageCommand)
+			inst.writeVT(buf[:n])
 		}
 	}()
 
 	return inst
+}
+
+func (inst *Instance) attachVTCallbacks() {
+	inst.VT.OnReply = func(b []byte) {
+		if inst.Session != nil {
+			_, _ = inst.Session.Write(b)
+		}
+	}
+	inst.VT.OnAPC = func(body []byte) {
+		if len(body) > 0 && body[0] == 'G' {
+			inst.parser.handleKittyAPC(body[1:], inst.handleImageCommand)
+			return
+		}
+		if bytes.HasPrefix(body, []byte("25a1;")) && inst.glyphMgr != nil {
+			inst.glyphMgr.handleAPC(body, func(resp []byte) {
+				if inst.Session != nil {
+					_, _ = inst.Session.Write(resp)
+				}
+			})
+		}
+	}
+	inst.VT.OnOSC = func(code int, payload string) {
+		if code == 1337 && strings.HasPrefix(payload, "File=") {
+			parseOSC1337File([]byte(payload[len("File="):]), inst.handleImageCommand)
+		}
+	}
+	inst.VT.OnReset = func() {
+		inst.parser.resetKittyChunk()
+		inst.imgMgr.deleteAll()
+		if inst.glyphMgr != nil {
+			inst.glyphMgr.Clear()
+		}
+	}
 }
 
 func (inst *Instance) Exited() bool {
@@ -110,11 +135,17 @@ func (inst *Instance) Exited() bool {
 }
 
 func (inst *Instance) BracketedPaste() bool {
-	return inst.bracketedPaste.Load()
+	inst.VT.Lock()
+	mode := inst.VT.Mode()
+	inst.VT.Unlock()
+	return mode&vt.ModeBracketedPaste != 0
 }
 
 func (inst *Instance) MouseReporting() bool {
-	return inst.mouseReporting.Load()
+	inst.VT.Lock()
+	mode := inst.VT.Mode()
+	inst.VT.Unlock()
+	return mode&(vt.ModeMouseButton|vt.ModeMouseMotion|vt.ModeMouseAny) != 0
 }
 
 func (inst *Instance) PasswordPromptActive() bool {
@@ -192,31 +223,6 @@ func (inst *Instance) SetCellSize(charWidth, charHeight int) {
 	}
 }
 
-func (inst *Instance) updateTerminalModes(data []byte) {
-	updateFlag := func(flag *atomic.Bool, enable, disable []byte) {
-		idxEnable := bytes.LastIndex(data, enable)
-		idxDisable := bytes.LastIndex(data, disable)
-		if idxEnable >= 0 || idxDisable >= 0 {
-			flag.Store(idxEnable > idxDisable)
-		}
-	}
-	updateFlag(&inst.bracketedPaste, []byte("\x1b[?2004h"), []byte("\x1b[?2004l"))
-	updateFlag(&inst.mouseSGR, []byte("\x1b[?1006h"), []byte("\x1b[?1006l"))
-
-	if bytes.Contains(data, []byte("\x1b[?1000h")) || bytes.Contains(data, []byte("\x1b[?1002h")) || bytes.Contains(data, []byte("\x1b[?1003h")) {
-		inst.mouseReporting.Store(true)
-	}
-	if bytes.Contains(data, []byte("\x1b[?1000l")) || bytes.Contains(data, []byte("\x1b[?1002l")) || bytes.Contains(data, []byte("\x1b[?1003l")) {
-		inst.mouseReporting.Store(false)
-	}
-	if bytes.Contains(data, []byte("\x1b[?1002h")) || bytes.Contains(data, []byte("\x1b[?1003h")) {
-		inst.mouseMotion.Store(true)
-	}
-	if bytes.Contains(data, []byte("\x1b[?1002l")) || bytes.Contains(data, []byte("\x1b[?1003l")) {
-		inst.mouseMotion.Store(false)
-	}
-}
-
 func (inst *Instance) captureTopRowToScrollback() {
 	if inst.scrollback == nil {
 		return
@@ -234,7 +240,7 @@ func (inst *Instance) captureTopRowToScrollback() {
 			Char: c.Char,
 			FG:   c.FG,
 			BG:   c.BG,
-			Mode: c.Mode,
+			Attr: c.Attr,
 		}
 	}
 	inst.VT.Unlock()
@@ -246,8 +252,39 @@ func (inst *Instance) writeVT(data []byte) {
 		return
 	}
 
-	inst.updateTerminalModes(data)
-	inst.promptTail += strings.ToLower(string(data))
+	// Fast path when no string terminator (BEL, ESC \, RIS) can occur in data.
+	if !inst.lastByteWasEsc && bytes.IndexAny(data, "\x07\x1b") < 0 {
+		inst.writeVTChunk(data)
+		return
+	}
+
+	start := 0
+	prevEsc := inst.lastByteWasEsc
+	for i, b := range data {
+		flush := b == 0x07 || (prevEsc && (b == '\\' || b == 'c'))
+		prevEsc = b == 0x1b
+		if flush {
+			inst.lastByteWasEsc = prevEsc
+			inst.writeVTChunk(data[start : i+1])
+			start = i + 1
+		}
+	}
+	inst.lastByteWasEsc = prevEsc
+	if start < len(data) {
+		inst.writeVTChunk(data[start:])
+	}
+}
+
+func (inst *Instance) writeVTChunk(data []byte) {
+	if len(data) == 0 {
+		return
+	}
+
+	tailSrc := data
+	if len(tailSrc) > 160 {
+		tailSrc = tailSrc[len(tailSrc)-160:]
+	}
+	inst.promptTail += strings.ToLower(string(tailSrc))
 	if len(inst.promptTail) > 160 {
 		inst.promptTail = inst.promptTail[len(inst.promptTail)-160:]
 	}
@@ -262,7 +299,7 @@ func (inst *Instance) writeVT(data []byte) {
 	}
 
 	inst.VT.Lock()
-	altBefore := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+	altBefore := inst.VT.Mode()&vt.ModeAltScreen != 0
 	_, termRows := inst.VT.Size()
 	inst.VT.Unlock()
 
@@ -279,8 +316,8 @@ func (inst *Instance) writeVT(data []byte) {
 					_, _ = inst.VT.Write(data[pos : pos+nl])
 				}
 				inst.VT.Lock()
-				curY := inst.VT.Cursor().Y
-				altNow := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+				_, curY := inst.VT.Cursor()
+				altNow := inst.VT.Mode()&vt.ModeAltScreen != 0
 				_, rowsNow := inst.VT.Size()
 				inst.VT.Unlock()
 				if !altNow && curY >= rowsNow-1 {
@@ -293,7 +330,7 @@ func (inst *Instance) writeVT(data []byte) {
 			_, _ = inst.VT.Write(data)
 		}
 		inst.VT.Lock()
-		altAfter := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+		altAfter := inst.VT.Mode()&vt.ModeAltScreen != 0
 		inst.VT.Unlock()
 		if altBefore && !altAfter {
 			inst.imgMgr.clearScreen(true)
@@ -315,15 +352,15 @@ func (inst *Instance) writeVT(data []byte) {
 
 		if data[pos] == '\n' {
 			inst.VT.Lock()
-			beforeY := inst.VT.Cursor().Y
-			altNow := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+			_, beforeY := inst.VT.Cursor()
+			altNow := inst.VT.Mode()&vt.ModeAltScreen != 0
 			_, termRows = inst.VT.Size()
 			inst.VT.Unlock()
 
 			_, _ = inst.VT.Write([]byte{'\n'})
 
 			inst.VT.Lock()
-			afterY := inst.VT.Cursor().Y
+			_, afterY := inst.VT.Cursor()
 			inst.VT.Unlock()
 
 			if beforeY >= termRows-1 && afterY >= termRows-1 {
@@ -347,7 +384,7 @@ func (inst *Instance) writeVT(data []byte) {
 		if next == 'c' {
 			_, _ = inst.VT.Write(data[pos : pos+2])
 			inst.VT.Lock()
-			altNow := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+			altNow := inst.VT.Mode()&vt.ModeAltScreen != 0
 			inst.VT.Unlock()
 			inst.imgMgr.clearScreen(altNow)
 			pos += 2
@@ -370,8 +407,8 @@ func (inst *Instance) writeVT(data []byte) {
 			if final == 'J' {
 				params := string(seq[2 : len(seq)-1])
 				inst.VT.Lock()
-				curY := inst.VT.Cursor().Y
-				altNow := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+				_, curY := inst.VT.Cursor()
+				altNow := inst.VT.Mode()&vt.ModeAltScreen != 0
 				inst.VT.Unlock()
 
 				switch params {
@@ -392,18 +429,86 @@ func (inst *Instance) writeVT(data []byte) {
 	}
 
 	inst.VT.Lock()
-	altAfter := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+	altAfter := inst.VT.Mode()&vt.ModeAltScreen != 0
 	inst.VT.Unlock()
 	if altBefore && !altAfter {
 		inst.imgMgr.clearScreen(true)
 	}
 }
 
+func readCommandPayload(cmd imageCommand) ([]byte, bool) {
+	decoded, err := decodeBase64Payload(cmd.Base64Data)
+	if err != nil || len(decoded) == 0 {
+		return nil, false
+	}
+
+	var payload []byte
+	if cmd.Protocol == protoKitty {
+		switch cmd.Transmission {
+		case 0, 'd':
+			payload = decoded
+		case 'f', 't':
+			path := strings.TrimRight(string(decoded), "\x00")
+			if path == "" {
+				return nil, false
+			}
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxImagePayloadBytes {
+				return nil, false
+			}
+			data, err := os.ReadFile(path)
+			if cmd.Transmission == 't' {
+				_ = os.Remove(path)
+			}
+			if err != nil || len(data) == 0 {
+				return nil, false
+			}
+			payload = data
+		default:
+			return nil, false
+		}
+
+		if cmd.Compression == 'z' {
+			decompressed, err := decompressZlib(payload)
+			if err != nil || len(decompressed) == 0 {
+				return nil, false
+			}
+			payload = decompressed
+		}
+	} else {
+		payload = decoded
+	}
+
+	return payload, true
+}
+
 func (inst *Instance) handleImageCommand(cmd imageCommand) {
+	if cmd.Protocol == protoKitty && cmd.Action == 'q' {
+		if (cmd.Quiet == 0 || cmd.Quiet == 1) && inst.Session != nil {
+			_, _ = inst.Session.Write([]byte(fmt.Sprintf("\x1b_Gi=%d;OK\x1b\\", cmd.ImageID)))
+		}
+		return
+	}
+
 	if cmd.Protocol == protoKitty && cmd.Action == 'd' {
-		if cmd.DeleteTarget == 'i' {
-			inst.imgMgr.deleteByKittyID(cmd.ImageID)
-		} else {
+		switch cmd.DeleteTarget {
+		case 0, 'a', 'A':
+			inst.imgMgr.deleteByKittyID(0)
+		case 'i', 'I':
+			if cmd.PlacementID > 0 {
+				inst.imgMgr.deleteByPlacement(cmd.ImageID, cmd.PlacementID, cmd.DeleteTarget == 'I')
+			} else {
+				inst.imgMgr.deleteByKittyID(cmd.ImageID)
+			}
+		case 'p', 'P':
+			inst.imgMgr.deleteByPlacement(cmd.ImageID, cmd.PlacementID, cmd.DeleteTarget == 'P')
+		case 'c', 'C':
+			inst.VT.Lock()
+			curX, curY := inst.VT.Cursor()
+			altScreen := inst.VT.Mode()&vt.ModeAltScreen != 0
+			inst.VT.Unlock()
+			inst.imgMgr.deleteAtCursor(altScreen, curX, curY, cmd.DeleteTarget == 'C')
+		default:
 			inst.imgMgr.deleteByKittyID(0)
 		}
 		return
@@ -422,15 +527,15 @@ func (inst *Instance) handleImageCommand(cmd imageCommand) {
 		srcW = asset.srcW
 		srcH = asset.srcH
 	} else {
-		decoded, err := decodeBase64Payload(cmd.Base64Data)
-		if err != nil || len(decoded) == 0 {
-			return
-		}
-		w, h, ok := probeImageDimensions(decoded, cmd)
+		payload, ok := readCommandPayload(cmd)
 		if !ok {
 			return
 		}
-		raw = decoded
+		w, h, ok := probeImageDimensions(payload, cmd)
+		if !ok {
+			return
+		}
+		raw = payload
 		srcW = w
 		srcH = h
 
@@ -444,16 +549,20 @@ func (inst *Instance) handleImageCommand(cmd imageCommand) {
 		}
 
 		if cmd.Protocol == protoKitty && cmd.Action == 't' {
-			if cmd.Quiet == 0 && cmd.ImageID > 0 {
+			if cmd.Quiet == 0 && cmd.ImageID > 0 && inst.Session != nil {
 				_, _ = inst.Session.Write([]byte(fmt.Sprintf("\x1b_Gi=%d;OK\x1b\\", cmd.ImageID)))
 			}
 			return
 		}
 	}
 
+	if _, _, ok := effectiveCropDims(cmd, srcW, srcH); !ok {
+		return
+	}
+
 	inst.VT.Lock()
-	cur := inst.VT.Cursor()
-	altScreen := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+	curX, curY := inst.VT.Cursor()
+	altScreen := inst.VT.Mode()&vt.ModeAltScreen != 0
 	termCols, termRows := inst.VT.Size()
 	inst.VT.Unlock()
 
@@ -462,7 +571,7 @@ func (inst *Instance) handleImageCommand(cmd imageCommand) {
 
 	hRows, moveCursor := inst.imgMgr.addPlacement(
 		cmd, raw, srcW, srcH,
-		cur.X, cur.Y,
+		curX, curY,
 		termCols, termRows,
 		cellW, cellH,
 		altScreen,
@@ -472,7 +581,7 @@ func (inst *Instance) handleImageCommand(cmd imageCommand) {
 		inst.writeVT(bytes.Repeat([]byte("\r\n"), hRows))
 	}
 
-	if cmd.Protocol == protoKitty && cmd.Quiet == 0 && cmd.ImageID > 0 {
+	if cmd.Protocol == protoKitty && cmd.Quiet == 0 && cmd.ImageID > 0 && inst.Session != nil {
 		_, _ = inst.Session.Write([]byte(fmt.Sprintf("\x1b_Gi=%d;OK\x1b\\", cmd.ImageID)))
 	}
 }
@@ -501,9 +610,12 @@ func (inst *Instance) Resize(cols, rows int) {
 func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, offsetX, offsetY float32) {
 	inst.SetCellSize(charWidth, charHeight)
 	inst.imgMgr.syncAndUpload()
+	if inst.glyphMgr != nil {
+		inst.glyphMgr.syncAndUnload()
+	}
 
 	inst.VT.Lock()
-	altScreen := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+	altScreen := inst.VT.Mode()&vt.ModeAltScreen != 0
 	termRows := inst.Rows
 
 	// Imagens com z < 0 ficam atrás do texto
@@ -524,20 +636,20 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 		for x := 0; x < inst.Cols; x++ {
 			cell := inst.visibleCellLocked(x, y)
 			fgColor := cell.FG
-			if cell.Mode&attrBold != 0 && fgColor < 8 {
-				fgColor += 8
+			if cell.Attr&vt.AttrBold != 0 && fgColor.IsIndexed() && fgColor.Index() < 8 {
+				fgColor = vt.ColorIndexed(fgColor.Index() + 8)
 			}
 			fg := vtColorToRaylib(fgColor, false)
 			bg := vtColorToRaylib(cell.BG, true)
-			if cell.Mode&attrReverse != 0 {
+			if cell.Attr&vt.AttrReverse != 0 {
 				fg, bg = bg, fg
 			}
-			if cell.Mode&attrDim != 0 {
+			if cell.Attr&vt.AttrDim != 0 {
 				fg.A = uint8(float32(fg.A) * 0.6)
 			}
 
 			ch := cell.Char
-			if ch == 0 {
+			if ch == 0 || cell.Attr&vt.AttrWideContinuation != 0 || cell.Attr&vt.AttrHidden != 0 {
 				ch = ' '
 			}
 
@@ -545,8 +657,8 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 				ch:            ch,
 				fg:            fg,
 				bg:            bg,
-				underline:     cell.Mode&attrUnderline != 0,
-				strikethrough: cell.Mode&attrStrikethrough != 0,
+				underline:     cell.Attr&vt.AttrUnderline != 0,
+				strikethrough: cell.Attr&vt.AttrStrikethrough != 0,
 			}
 
 			if bg != activeBG {
@@ -583,7 +695,28 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 			ulStart := -1
 			for x < inst.Cols && row[x].fg == fg {
 				ch := row[x].ch
-				if isProceduralGlyph(ch) {
+				if isGlyphCodepoint(ch) && inst.glyphMgr != nil {
+					if entry, ok := inst.glyphMgr.lookup(ch); ok {
+						spanCols := 1
+						if entry.width == 2 && x+1 < inst.Cols {
+							nextCell := inst.visibleCellLocked(x+1, y)
+							if (nextCell.Char == 0 || nextCell.Char == ' ') && nextCell.Attr&vt.AttrHidden == 0 {
+								spanCols = 2
+							}
+						}
+						if tex, texOK := inst.glyphMgr.getOrCreateTexture(ch, spanCols*charWidth, charHeight, fg); texOK {
+							src := rl.NewRectangle(0, 0, float32(tex.Width), float32(tex.Height))
+							dest := rl.NewRectangle(offsetX+float32(x*charWidth), posY, float32(spanCols*charWidth), float32(charHeight))
+							rl.DrawTexturePro(tex, src, dest, rl.Vector2{}, 0, rl.White)
+						}
+						inst.lineBuilder.WriteByte(' ')
+					} else {
+						if ch != ' ' {
+							hasFontGlyphs = true
+						}
+						inst.lineBuilder.WriteRune(ch)
+					}
+				} else if isProceduralGlyph(ch) {
 					drawProceduralGlyph(ch, offsetX+float32(x*charWidth), posY, charWidth, charHeight, fg)
 					inst.lineBuilder.WriteByte(' ')
 				} else {
@@ -721,7 +854,7 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 	}
 
 	cursorVisible := inst.VT.CursorVisible()
-	cursor := inst.VT.Cursor()
+	curX, curY := inst.VT.Cursor()
 	inst.VT.Unlock()
 
 	// Imagens com z >= 0 ficam na camada frontal
@@ -735,8 +868,8 @@ func (inst *Instance) Draw(font rl.Font, fontSize, charWidth, charHeight int, of
 			}
 		}
 		if drawCursor {
-			cursorX := int32(offsetX) + int32(cursor.X*charWidth)
-			cursorY := int32(offsetY) + int32(cursor.Y*charHeight)
+			cursorX := int32(offsetX) + int32(curX*charWidth)
+			cursorY := int32(offsetY) + int32(curY*charHeight)
 			cursorColor := CursorColor
 			if !inst.cursorCfg.Focused {
 				rl.DrawRectangleLines(cursorX, cursorY, int32(charWidth), int32(charHeight), cursorColor)
@@ -874,7 +1007,7 @@ func (inst *Instance) ScrollLines(delta int) {
 		return
 	}
 	inst.VT.Lock()
-	altScreen := inst.VT.Mode()&vt10x.ModeAltScreen != 0
+	altScreen := inst.VT.Mode()&vt.ModeAltScreen != 0
 	inst.VT.Unlock()
 	if altScreen {
 		inst.scrollOffset = 0
@@ -905,28 +1038,28 @@ func (inst *Instance) ScrollbackLen() int {
 	return inst.scrollback.Len()
 }
 
-func (inst *Instance) visibleCellLocked(x, y int) vt10x.Glyph {
+func (inst *Instance) visibleCellLocked(x, y int) vt.Cell {
 	sbLen := 0
 	if inst.scrollback != nil {
 		sbLen = inst.scrollback.Len()
 	}
 	absRow := sbLen - inst.scrollOffset + y
 	if absRow < 0 {
-		return vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG}
+		return vt.Cell{Char: ' ', FG: vt.ColorDefaultFG, BG: vt.ColorDefaultBG}
 	}
 	if absRow < sbLen {
 		line := inst.scrollback.Line(absRow)
 		if x >= 0 && x < len(line) {
 			c := line[x]
-			return vt10x.Glyph{Char: c.Char, FG: c.FG, BG: c.BG, Mode: c.Mode}
+			return vt.Cell{Char: c.Char, FG: c.FG, BG: c.BG, Attr: c.Attr}
 		}
-		return vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG}
+		return vt.Cell{Char: ' ', FG: vt.ColorDefaultFG, BG: vt.ColorDefaultBG}
 	}
 	vtY := absRow - sbLen
 	if vtY >= 0 && vtY < inst.Rows {
 		return inst.VT.Cell(x, vtY)
 	}
-	return vt10x.Glyph{Char: ' ', FG: vt10x.DefaultFG, BG: vt10x.DefaultBG}
+	return vt.Cell{Char: ' ', FG: vt.ColorDefaultFG, BG: vt.ColorDefaultBG}
 }
 
 func (inst *Instance) FindMatches(query string) []SearchMatch {
@@ -1046,4 +1179,7 @@ func (inst *Instance) Close() {
 	_ = inst.Session.Close()
 	inst.imgMgr.close()
 	inst.imgMgr.unloadAll()
+	if inst.glyphMgr != nil {
+		inst.glyphMgr.UnloadAll()
+	}
 }

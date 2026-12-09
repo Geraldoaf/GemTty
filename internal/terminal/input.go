@@ -32,7 +32,13 @@ func HandleInput(sess session.Stream, appCursor, bracketedPaste bool) bool {
 
 	ctrlHeld := rl.IsKeyDown(rl.KeyLeftControl) || rl.IsKeyDown(rl.KeyRightControl)
 	shiftHeld := rl.IsKeyDown(rl.KeyLeftShift) || rl.IsKeyDown(rl.KeyRightShift)
-	altHeld := rl.IsKeyDown(rl.KeyLeftAlt) || rl.IsKeyDown(rl.KeyRightAlt)
+	leftAlt := rl.IsKeyDown(rl.KeyLeftAlt)
+	// AltGr is reported by GLFW/Raylib as the right Alt key. It is a compose
+	// modifier, so it must never turn characters into Meta (ESC-prefixed)
+	// sequences.
+	rightAlt := rl.IsKeyDown(rl.KeyRightAlt)
+	altHeld := leftAlt || rightAlt
+	metaHeld := leftAlt && !rightAlt
 
 	if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyV) {
 		if text := rl.GetClipboardText(); text != "" {
@@ -48,7 +54,7 @@ func HandleInput(sess session.Stream, appCursor, bracketedPaste bool) bool {
 
 	if !ctrlHeld {
 		for key := rl.GetCharPressed(); key > 0; key = rl.GetCharPressed() {
-			writeRune(sess, key, altHeld)
+			writeRune(sess, key, metaHeld)
 			sent = true
 		}
 	}
@@ -108,14 +114,14 @@ func HandleInput(sess session.Stream, appCursor, bracketedPaste bool) bool {
 
 	if !ctrlHeld {
 		if keyPressed(rl.KeyEnter) || keyPressed(rl.KeyKpEnter) {
-			if altHeld {
+			if metaHeld {
 				writeBytes([]byte("\x1b\r"))
 			} else {
 				writeBytes([]byte{'\r'})
 			}
 		}
 		if keyPressed(rl.KeyBackspace) {
-			if altHeld {
+			if metaHeld {
 				writeBytes([]byte{0x1b, 0x7f})
 			} else {
 				writeBytes([]byte{0x7f})

@@ -137,11 +137,18 @@ absoluto do binário, então funciona mesmo quando `~/.local/bin` não está no
 | `Ctrl + Alt + Setas` | Mover foco entre painéis |
 | `Ctrl + Alt + Shift + Setas` | Redimensionar painéis (ou arrastar a divisória) |
 | `Ctrl + Shift + E` | Inverter eixo do split (horizontal / vertical) |
+| `Ctrl + Shift + X` | Inverter a ordem dos painéis no split |
+| `Alt + Shift + Setas` | Trocar posição (*swap*) com o painel vizinho |
 | `Ctrl + Shift + Z` | Zoom no painel focado |
 | `Ctrl + Shift + W` | Fechar painel ou aba |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Próxima aba / aba anterior |
 | `Ctrl + 1..9` | Ir direto para a aba |
+| `Ctrl + Shift + C` | Copiar texto selecionado para o clipboard |
 | `Ctrl + Shift + V` | Colar do clipboard |
+| `Ctrl + Shift + F` | Abrir / fechar busca no scrollback |
+| `Ctrl + Shift + P` | Abrir / fechar cofre (*Vault*) |
+| `Ctrl + =` / `Ctrl + -` / `Ctrl + 0` | Aumentar / diminuir / resetar tamanho da fonte |
+| `Shift + PageUp` / `Shift + PageDown` | Rolar o scrollback para cima / baixo |
 | `Ctrl + Shift + S` / `Ctrl + Shift + Alt + S` | Avançar / voltar shader |
 | `Ctrl + Shift + R` | Recarregar `config.json` e recompilar shader ativa |
 | `Ctrl + Shift + ↑` / `↓` | Aumentar / diminuir opacidade do fundo |
@@ -154,6 +161,7 @@ O arquivo de configuração fica em `~/.config/gemtty/config.json`:
 
 ```json
 {
+  "font_family": "",
   "font_size": 18,
   "background_opacity": 0.88,
   "session_ui": "sidebar",
@@ -163,6 +171,7 @@ O arquivo de configuração fica em `~/.config/gemtty/config.json`:
 }
 ```
 
+- `font_family`: nome da família no sistema (ex.: `"MesloLGS Nerd Font Mono"`) ou caminho para `.ttf`/`.otf` (vazio usa a fonte embutida).
 - `session_ui`: `"sidebar"`, `"topbar"` ou `"none"`.
 - Shaders personalizadas (`.glsl` ou `.fs`) podem ser colocadas em `~/.config/gemtty/shaders/`. Veja detalhes em [docs/SHADER_API.md](docs/SHADER_API.md).
 
@@ -175,8 +184,8 @@ O arquivo de configuração fica em `~/.config/gemtty/config.json`:
 - [x] Abas, agrupamento por diretório e tiling BSP estilo Hyprland
 - [x] Gemtty Shader API v1 com pipeline multi-pass e hot-reload
 - [ ] Sessões SSH nativas (`internal/session`)
-- [ ] Seleção de texto com mouse e busca no scrollback
-- [ ] Temas de cores customizáveis e fallback de fontes (Nerd Fonts / emojis)
+- [x] Seleção de texto com mouse e busca no scrollback
+- [x] Temas de cores customizáveis e fallback de fontes (Nerd Fonts / emojis)
 - [ ] Releases pré-compiladas para Linux
 
 ---

@@ -35,3 +35,20 @@ func TestGetTerminalCodepointsFallbackOnInvalidTTF(t *testing.T) {
 		t.Fatal("fallback deveria conter simbolos de barra e sobrescrito")
 	}
 }
+
+func TestFilterCodepointsForAtlasPreservesNerdFontPUA(t *testing.T) {
+	input := []rune{'A', ' ', '─', '\uE0B0', '\uE718', '\uF07C', '\uF126', 0xF0001}
+	for cp := rune(0x3000); cp < 0x3050; cp++ {
+		input = append(input, cp)
+	}
+
+	filtered := filterCodepointsForAtlas(input, 20)
+	if len(filtered) != 20 {
+		t.Fatalf("esperado 20 codepoints, obteve %d", len(filtered))
+	}
+	for _, nf := range []rune{'A', '─', '\uE0B0', '\uE718', '\uF07C', '\uF126'} {
+		if !slices.Contains(filtered, nf) {
+			t.Errorf("codepoint Nerd Font/básico U+%04X deveria ter sido preservado", nf)
+		}
+	}
+}

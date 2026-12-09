@@ -144,6 +144,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", xdgDir)
 
 	orig := Config{
+		FontFamily:        "MesloLGS Nerd Font Mono",
 		FontSize:          22,
 		Shell:             "/bin/zsh",
 		BackgroundOpacity: 0.75,
@@ -158,7 +159,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	}
 
 	loaded := Load()
-	if loaded.FontSize != 22 || loaded.TargetFPS != 120 || loaded.SessionUI != "none" || loaded.BackgroundOpacity != 0.75 || loaded.PaneGap != 0 || loaded.PaneBorderSize != 3.5 {
+	if loaded.FontFamily != "MesloLGS Nerd Font Mono" || loaded.FontSize != 22 || loaded.TargetFPS != 120 || loaded.SessionUI != "none" || loaded.BackgroundOpacity != 0.75 || loaded.PaneGap != 0 || loaded.PaneBorderSize != 3.5 {
 		t.Fatalf("Config carregada diverge da salva: %+v", loaded)
 	}
 	if len(loaded.Shaders) != 1 || loaded.Shaders[0] != "crt.fs" {

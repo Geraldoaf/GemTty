@@ -137,11 +137,18 @@ script also refreshes the application menu cache automatically.
 | `Ctrl + Alt + Arrows` | Move focus between panes |
 | `Ctrl + Alt + Shift + Arrows` | Resize panes (or drag the divider) |
 | `Ctrl + Shift + E` | Toggle parent split axis (horizontal / vertical) |
+| `Ctrl + Shift + X` | Swap child order in split |
+| `Alt + Shift + Arrows` | Swap focused pane with neighbor |
 | `Ctrl + Shift + Z` | Toggle zoom on focused pane |
 | `Ctrl + Shift + W` | Close focused pane or tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |
 | `Ctrl + 1..9` | Jump directly to tab |
+| `Ctrl + Shift + C` | Copy selected text to clipboard |
 | `Ctrl + Shift + V` | Paste from clipboard |
+| `Ctrl + Shift + F` | Open / close scrollback search |
+| `Ctrl + Shift + P` | Open / close Vault |
+| `Ctrl + =` / `Ctrl + -` / `Ctrl + 0` | Increase / decrease / reset font size |
+| `Shift + PageUp` / `Shift + PageDown` | Scroll scrollback up / down |
 | `Ctrl + Shift + S` / `Ctrl + Shift + Alt + S` | Next / previous shader |
 | `Ctrl + Shift + R` | Reload `config.json` and recompile active shader |
 | `Ctrl + Shift + ↑` / `↓` | Increase / decrease background opacity |
@@ -154,6 +161,7 @@ Configuration is stored in `~/.config/gemtty/config.json`:
 
 ```json
 {
+  "font_family": "",
   "font_size": 18,
   "background_opacity": 0.88,
   "session_ui": "sidebar",
@@ -163,6 +171,7 @@ Configuration is stored in `~/.config/gemtty/config.json`:
 }
 ```
 
+- `font_family`: system font family name (e.g. `"MesloLGS Nerd Font Mono"`) or path to a `.ttf`/`.otf` file (empty uses the built-in font).
 - `session_ui`: `"sidebar"`, `"topbar"`, or `"none"`.
 - Custom shaders (`.glsl` or `.fs`) can be placed in `~/.config/gemtty/shaders/`. See [docs/SHADER_API.md](docs/SHADER_API.md) for full details.
 
@@ -175,8 +184,8 @@ Configuration is stored in `~/.config/gemtty/config.json`:
 - [x] Tabs, automatic directory grouping, and Hyprland-style BSP tiling
 - [x] Gemtty Shader API v1 with multi-pass pipeline and hot-reload
 - [ ] Native SSH sessions (`internal/session`)
-- [ ] Mouse text selection and scrollback search
-- [ ] Custom color themes and font fallback (Nerd Fonts / emojis)
+- [x] Mouse text selection and scrollback search
+- [x] Custom color themes and font fallback (Nerd Fonts / emojis)
 - [ ] Pre-built Linux releases
 
 ---

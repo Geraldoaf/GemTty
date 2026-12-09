@@ -30,7 +30,8 @@ type App struct {
 	cfg             config.Config
 	font            rl.Font
 	fonts           terminal.FontSet
-	reloadFont      func(int) terminal.FontSet
+	reloadFont      func(string, int) terminal.FontSet
+	availableFonts  []string
 	defaultFontSize int
 	charWidth       int
 	charHeight      int
@@ -78,7 +79,7 @@ type App struct {
 	toastUntil time.Time
 }
 
-func New(cfg config.Config, fonts terminal.FontSet, reloadFont func(int) terminal.FontSet) (*App, error) {
+func New(cfg config.Config, fonts terminal.FontSet, reloadFont func(string, int) terminal.FontSet, availableFonts []string) (*App, error) {
 	if _, err := config.EnsureShadersDir(); err != nil {
 		log.Println("Aviso: não foi possível criar diretório de shaders do usuário:", err)
 	}
@@ -118,6 +119,7 @@ func New(cfg config.Config, fonts terminal.FontSet, reloadFont func(int) termina
 		font:               font,
 		fonts:              fonts,
 		reloadFont:         reloadFont,
+		availableFonts:     availableFonts,
 		defaultFontSize:    cfg.FontSize,
 		charWidth:          charWidth,
 		charHeight:         charHeight,
@@ -559,6 +561,10 @@ func (app *App) resetCursorAnimations() {
 }
 
 func (app *App) applyFontSize(newSize int) {
+	app.applyFont(app.cfg.FontFamily, newSize)
+}
+
+func (app *App) applyFont(family string, newSize int) {
 	if app.reloadFont == nil {
 		return
 	}
@@ -568,13 +574,14 @@ func (app *App) applyFontSize(newSize int) {
 	if newSize > 42 {
 		newSize = 42
 	}
-	if newSize == app.cfg.FontSize {
+	if family == app.cfg.FontFamily && newSize == app.cfg.FontSize {
 		return
 	}
-	newFonts := app.reloadFont(newSize)
+	newFonts := app.reloadFont(family, newSize)
 	app.fonts.Unload()
 	app.fonts = newFonts
 	app.font = newFonts.Regular
+	app.cfg.FontFamily = family
 	app.cfg.FontSize = newSize
 
 	glyphSize := rl.MeasureTextEx(app.font, "M", float32(newSize), 0)
@@ -586,7 +593,11 @@ func (app *App) applyFontSize(newSize int) {
 	}
 	app.resetCursorAnimations()
 	app.resizeAllPanes()
-	app.showToast(fmt.Sprintf("Fonte: %dpx", newSize))
+	if family == "" {
+		app.showToast(fmt.Sprintf("Fonte: JetBrains Mono (%dpx)", newSize))
+	} else {
+		app.showToast(fmt.Sprintf("Fonte: %s (%dpx)", family, newSize))
+	}
 }
 
 func (app *App) adjustFontSize(delta int) {
@@ -704,6 +715,9 @@ func (app *App) handleSettingsAction(action ui.SettingsAction) {
 	if action.ShaderStep != 0 {
 		app.cycleShader(action.ShaderStep)
 	}
+	if action.SetFontFamily != nil {
+		app.applyFont(*action.SetFontFamily, app.cfg.FontSize)
+	}
 	if action.ThemeStep != 0 {
 		themes := ui.AvailableThemes()
 		curr := 0
@@ -766,6 +780,9 @@ func (app *App) reloadShadersAndConfig() {
 	ui.ApplyTheme(app.cfg.Theme, app.cfg.Colors)
 	app.pipeline.SetClearColor(bgColorWithOpacity(app.opacity))
 	app.pipeline.SetParamOverrides(app.cfg.ShaderParams)
+	if newCfg.FontFamily != app.cfg.FontFamily || newCfg.FontSize != app.cfg.FontSize {
+		app.applyFont(newCfg.FontFamily, newCfg.FontSize)
+	}
 	if newCfg.SessionUI != app.cfg.SessionUI {
 		app.applySessionUI(newCfg.SessionUI)
 	} else {
@@ -1592,7 +1609,7 @@ func (app *App) Draw() {
 	app.searchBar.Draw(app.font, focusedRect)
 
 	if app.settings.IsOpen && !openedSettingsThisFrame {
-		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.Theme, app.cfg.PaneGap, app.cfg.PaneBorderSize)
+		cfgAction := app.settings.Draw(app.font, app.cfg.SessionUI, app.opacity, app.pipeline.ActiveSummary(), app.cfg.Theme, app.cfg.FontFamily, app.availableFonts, app.cfg.PaneGap, app.cfg.PaneBorderSize)
 		app.handleSettingsAction(cfgAction)
 	}
 	if app.vaultModal.Open {

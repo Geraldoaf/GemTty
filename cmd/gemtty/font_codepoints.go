@@ -13,6 +13,77 @@ func getTerminalCodepoints(ttfData []byte) []rune {
 	return fallbackTerminalCodepoints()
 }
 
+func runeSliceToSet(codepoints []rune) map[rune]struct{} {
+	set := make(map[rune]struct{}, len(codepoints))
+	for _, cp := range codepoints {
+		set[cp] = struct{}{}
+	}
+	return set
+}
+
+// filterCodepointsForAtlas limita a quantidade de codepoints para evitar estouro de textura
+// no atlas do Raylib, priorizando ASCII/Latin, Box Drawing/Symbols, PUA de Nerd Fonts e BMP.
+func filterCodepointsForAtlas(codepoints []rune, maxCount int) []rune {
+	if maxCount <= 0 || len(codepoints) <= maxCount {
+		return codepoints
+	}
+
+	var tier1 []rune // ASCII + Latin + Box Drawing + Block Elements + Geometric/Symbols
+	var tier2 []rune // Nerd Font PUA BMP (0xE000..0xF8FF)
+	var tier3 []rune // Demais BMP (<= 0xFFFF)
+	var tier4 []rune // Suplementares (> 0xFFFF, ex.: Nerd Font MD 0xF0000+)
+
+	for _, cp := range codepoints {
+		switch {
+		case cp <= 0x024F || (cp >= 0x2000 && cp <= 0x2BFF):
+			tier1 = append(tier1, cp)
+		case cp >= 0xE000 && cp <= 0xF8FF:
+			tier2 = append(tier2, cp)
+		case cp <= 0xFFFF:
+			tier3 = append(tier3, cp)
+		default:
+			tier4 = append(tier4, cp)
+		}
+	}
+
+	result := make([]rune, 0, maxCount)
+	appendUpTo := func(src []rune) {
+		if len(result) >= maxCount {
+			return
+		}
+		rem := maxCount - len(result)
+		if len(src) > rem {
+			src = src[:rem]
+		}
+		result = append(result, src...)
+	}
+
+	appendUpTo(tier1)
+	appendUpTo(tier2)
+	appendUpTo(tier3)
+	appendUpTo(tier4)
+
+	sort.Slice(result, func(i, j int) bool { return result[i] < result[j] })
+	return result
+}
+
+// filterFallbackCodepoints extrai codepoints não-ASCII de uma fonte de fallback,
+// priorizando ícones Nerd Font (PUA) e símbolos Unicode sem duplicar ASCII.
+func filterFallbackCodepoints(ttfData []byte, maxCount int) []rune {
+	extracted := extractTTFCodepoints(ttfData)
+	if len(extracted) == 0 {
+		return nil
+	}
+
+	var nonASCII []rune
+	for _, cp := range extracted {
+		if cp >= 0x00A0 {
+			nonASCII = append(nonASCII, cp)
+		}
+	}
+	return filterCodepointsForAtlas(nonASCII, maxCount)
+}
+
 func fallbackTerminalCodepoints() []rune {
 	ranges := [][2]rune{
 		{0x0020, 0x024F},

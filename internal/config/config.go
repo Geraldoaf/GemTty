@@ -18,6 +18,7 @@ type ColorOverrides struct {
 }
 
 type Config struct {
+	FontFamily        string                    `json:"font_family,omitempty"`
 	FontSize          int                       `json:"font_size"`
 	Shell             string                    `json:"shell"`
 	BackgroundOpacity float32                   `json:"background_opacity"`

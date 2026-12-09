@@ -15,6 +15,7 @@ type SettingsAction struct {
 	SetSessionUI    string
 	OpacityDelta    float32
 	ShaderStep      int
+	SetFontFamily   *string
 	ThemeStep       int
 	GapDelta        float32
 	BorderDelta     float32
@@ -24,12 +25,14 @@ type SettingsAction struct {
 }
 
 type SettingsModal struct {
-	IsOpen         bool
-	ActiveTab      int // 0 = Geral, 1 = Cores & Temas
-	EditingField   string
-	HexInput       string
-	ThemeNameInput string
-	SelectedANSI   int
+	IsOpen           bool
+	ActiveTab        int // 0 = Geral, 1 = Cores & Temas
+	EditingField     string
+	HexInput         string
+	ThemeNameInput   string
+	SelectedANSI     int
+	FontDropdownOpen bool
+	FontScrollOffset int
 }
 
 func NewSettingsModal() *SettingsModal {
@@ -40,6 +43,7 @@ func (modal *SettingsModal) Toggle() {
 	modal.IsOpen = !modal.IsOpen
 	if !modal.IsOpen {
 		modal.EditingField = ""
+		modal.FontDropdownOpen = false
 	}
 }
 
@@ -114,7 +118,7 @@ func (modal *SettingsModal) HandleInput() SettingsAction {
 	return action
 }
 
-func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32, shaderSummary, themeName string, paneGap, paneBorder float32) SettingsAction {
+func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32, shaderSummary, themeName, fontFamily string, availableFonts []string, paneGap, paneBorder float32) SettingsAction {
 	var action SettingsAction
 	if !modal.IsOpen {
 		return action
@@ -126,11 +130,15 @@ func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32
 
 	rl.DrawRectangle(0, 0, int32(screenWidth), int32(screenHeight), rl.NewColor(10, 10, 16, 160))
 
-	boxWidth, boxHeight := float32(490), float32(470)
+	boxWidth, boxHeight := float32(490), float32(510)
 	boxRect := rl.NewRectangle((screenWidth-boxWidth)/2, (screenHeight-boxHeight)/2, boxWidth, boxHeight)
 	DrawCard(boxRect, 0.06)
 
 	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && !rl.CheckCollisionPointRec(mouse, boxRect) {
+		if modal.FontDropdownOpen {
+			modal.FontDropdownOpen = false
+			return action
+		}
 		action.Close = true
 		return action
 	}
@@ -142,10 +150,12 @@ func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32
 	if DrawButton(font, tab0, "Geral", modal.ActiveTab == 0, rl.CheckCollisionPointRec(mouse, tab0)) {
 		modal.ActiveTab = 0
 		modal.EditingField = ""
+		modal.FontDropdownOpen = false
 	}
 	if DrawButton(font, tab1, "Cores & Temas", modal.ActiveTab == 1, rl.CheckCollisionPointRec(mouse, tab1)) {
 		modal.ActiveTab = 1
 		modal.EditingField = ""
+		modal.FontDropdownOpen = false
 	}
 
 	if modal.ActiveTab == 0 {
@@ -154,7 +164,11 @@ func (modal *SettingsModal) Draw(font rl.Font, currentUI string, opacity float32
 		drawShaderSection(font, boxRect, shaderSummary, mouse, &action)
 		drawPaneGapSection(font, boxRect, paneGap, mouse, &action)
 		drawPaneBorderSection(font, boxRect, paneBorder, mouse, &action)
+		triggerRect := modal.drawFontSection(font, boxRect, fontFamily, availableFonts, mouse)
 		drawSettingsFooter(font, boxRect, mouse, &action)
+		if modal.FontDropdownOpen {
+			modal.drawFontDropdown(font, triggerRect, fontFamily, availableFonts, mouse, &action)
+		}
 	} else {
 		modal.drawColorsTab(font, boxRect, themeName, mouse, &action)
 	}
@@ -338,6 +352,107 @@ func drawPaneBorderSection(font rl.Font, boxRect rl.Rectangle, paneBorder float3
 	}
 	if drawOptionButton(font, rl.NewRectangle(boxRect.X+boxRect.Width-94, boxRect.Y+304, 70, 28), "+ 0.5", false, mouse) {
 		action.BorderDelta = 0.5
+	}
+}
+
+func fontDisplayName(family string, maxLen int) string {
+	disp := family
+	if disp == "" {
+		disp = "JetBrains Mono (embutida)"
+	}
+	if maxLen > 3 && len(disp) > maxLen {
+		disp = disp[:maxLen-3] + "..."
+	}
+	return disp
+}
+
+func (modal *SettingsModal) drawFontSection(font rl.Font, boxRect rl.Rectangle, fontFamily string, availableFonts []string, mouse rl.Vector2) rl.Rectangle {
+	rl.DrawTextEx(font, "Fonte:", rl.NewVector2(boxRect.X+24, boxRect.Y+354), 14, 0, Theme.TextPrimary)
+
+	triggerRect := rl.NewRectangle(boxRect.X+90, boxRect.Y+348, boxRect.Width-114, 28)
+	indicator := "v"
+	if modal.FontDropdownOpen {
+		indicator = "^"
+	}
+	label := fontDisplayName(fontFamily, 34) + "  " + indicator
+	if drawOptionButton(font, triggerRect, label, modal.FontDropdownOpen, mouse) {
+		modal.FontDropdownOpen = !modal.FontDropdownOpen
+		if modal.FontDropdownOpen {
+			for i, name := range availableFonts {
+				if name == fontFamily {
+					modal.FontScrollOffset = i
+					break
+				}
+			}
+			maxVisible := 7
+			maxOffset := len(availableFonts) - maxVisible
+			if maxOffset < 0 {
+				maxOffset = 0
+			}
+			if modal.FontScrollOffset > maxOffset {
+				modal.FontScrollOffset = maxOffset
+			}
+		}
+	}
+	return triggerRect
+}
+
+func (modal *SettingsModal) drawFontDropdown(font rl.Font, triggerRect rl.Rectangle, fontFamily string, availableFonts []string, mouse rl.Vector2, action *SettingsAction) {
+	if len(availableFonts) == 0 {
+		return
+	}
+	maxVisible := 7
+	visibleCount := len(availableFonts)
+	if visibleCount > maxVisible {
+		visibleCount = maxVisible
+	}
+	itemHeight := float32(28)
+	listRect := rl.NewRectangle(triggerRect.X, triggerRect.Y+triggerRect.Height+4, triggerRect.Width, float32(visibleCount)*itemHeight)
+
+	if rl.CheckCollisionPointRec(mouse, listRect) {
+		if wheel := rl.GetMouseWheelMove(); wheel != 0 {
+			modal.FontScrollOffset -= int(wheel)
+		}
+	}
+	maxOffset := len(availableFonts) - visibleCount
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if modal.FontScrollOffset < 0 {
+		modal.FontScrollOffset = 0
+	}
+	if modal.FontScrollOffset > maxOffset {
+		modal.FontScrollOffset = maxOffset
+	}
+
+	DrawCard(listRect, 0.04)
+
+	for i := 0; i < visibleCount; i++ {
+		idx := modal.FontScrollOffset + i
+		if idx >= len(availableFonts) {
+			break
+		}
+		item := availableFonts[idx]
+		itemRect := rl.NewRectangle(listRect.X+2, listRect.Y+float32(i)*itemHeight, listRect.Width-4, itemHeight)
+		hovered := rl.CheckCollisionPointRec(mouse, itemRect)
+		selected := item == fontFamily
+		if selected {
+			rl.DrawRectangleRec(itemRect, rl.ColorAlpha(Theme.Accent, 0.35))
+		} else if hovered {
+			rl.DrawRectangleRec(itemRect, rl.ColorAlpha(Theme.TextPrimary, 0.12))
+		}
+		rl.DrawTextEx(font, fontDisplayName(item, 36), rl.NewVector2(itemRect.X+10, itemRect.Y+6), 13, 0, Theme.TextPrimary)
+
+		if hovered && rl.IsMouseButtonPressed(rl.MouseLeftButton) {
+			chosen := item
+			action.SetFontFamily = &chosen
+			modal.FontDropdownOpen = false
+			return
+		}
+	}
+
+	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && !rl.CheckCollisionPointRec(mouse, listRect) && !rl.CheckCollisionPointRec(mouse, triggerRect) {
+		modal.FontDropdownOpen = false
 	}
 }
 

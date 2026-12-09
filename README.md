@@ -46,6 +46,83 @@ go build -o gemtty ./cmd/gemtty
 go test -v ./...
 ```
 
+### Instalar no menu de aplicativos
+
+O projeto inclui um `Makefile` e o script `scripts/install.sh` para compilar,
+instalar o binário, os ícones e a entrada `.desktop` no menu do sistema.
+
+#### Alvos do Makefile
+
+| Comando | O que faz |
+| :--- | :--- |
+| `make` ou `make all` | Compila o projeto e gera `./gemtty` (equivale a `make build`) |
+| `make build` | Compila o binário em `./gemtty` |
+| `make test` | Executa `go test ./...` |
+| `make install` | Compila e instala binário, ícones e entrada `.desktop` |
+| `make uninstall` | Remove os arquivos instalados (preserva `~/.config/gemtty`) |
+| `make icons` | Regenera os PNGs do ícone a partir de `packaging/gemtty.svg` |
+| `make check-desktop` | Valida o arquivo `.desktop` gerado |
+| `make clean` | Remove o binário `./gemtty` |
+
+Os alvos `icons` e `check-desktop` precisam, respectivamente, de `rsvg-convert`
+e `desktop-file-validate`.
+
+#### Destino da instalação
+
+```bash
+# Instalação por usuário em ~/.local (não precisa de sudo)
+make install
+
+# Instalação para todos os usuários
+sudo make install PREFIX=/usr/local
+
+# Prefixo customizado
+make install PREFIX=/opt/gemtty
+
+# Staging para empacotamento (não altera o sistema)
+make install DESTDIR=/tmp/gemtty-pkg PREFIX=/usr/local
+```
+
+Variáveis aceitas pelo `Makefile`:
+
+| Variável | Padrão | Descrição |
+| :--- | :--- | :--- |
+| `PREFIX` | `$(HOME)/.local` | Prefixo de instalação |
+| `DESTDIR` | vazio | Diretório de staging para empacotamento |
+| `GO` | `go` | Comando do Go usado na compilação |
+
+#### Script de instalação
+
+O script pode ser usado diretamente, sem o `Makefile`:
+
+```bash
+./scripts/install.sh                 # compila e instala em ~/.local
+./scripts/install.sh --no-build      # usa o binário já compilado
+./scripts/install.sh --uninstall     # remove a instalação
+./scripts/install.sh --help          # mostra todas as opções
+```
+
+Opções:
+
+| Opção | Descrição |
+| :--- | :--- |
+| `--no-build` | Não compila; usa o `./gemtty` existente |
+| `--uninstall` | Remove binário, ícones e entrada `.desktop` |
+| `-h`, `--help` | Mostra a ajuda |
+
+Variáveis de ambiente aceitas pelo script:
+
+| Variável | Padrão | Descrição |
+| :--- | :--- | :--- |
+| `PREFIX` | `$HOME/.local` | Prefixo de instalação |
+| `BINDIR` | `$PREFIX/bin` | Diretório do binário |
+| `DATADIR` | `$PREFIX/share` | Diretório de dados (ícones e `.desktop`) |
+| `DESTDIR` | vazio | Diretório de staging para empacotamento |
+
+Depois procure por **Gemtty** no menu de aplicativos. A entrada usa o caminho
+absoluto do binário, então funciona mesmo quando `~/.local/bin` não está no
+`PATH`. No KDE, o script também atualiza o cache do menu automaticamente.
+
 ---
 
 ## ⌨️ Atalhos

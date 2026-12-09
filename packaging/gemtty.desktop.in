@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Gemtty
+Name[pt_BR]=Gemtty
+GenericName=Terminal Emulator
+GenericName[pt_BR]=Emulador de Terminal
+Comment=GPU-accelerated terminal emulator with tiling and shaders
+Comment[pt_BR]=Emulador de terminal acelerado por GPU com tiling e shaders
+Exec=@EXEC@
+TryExec=@EXEC@
+Icon=gemtty
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;tty;pty;
+Keywords[pt_BR]=terminal;console;shell;tty;pty;
+StartupNotify=true
+StartupWMClass=gemtty

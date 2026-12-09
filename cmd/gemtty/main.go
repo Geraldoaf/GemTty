@@ -18,8 +18,27 @@ import (
 //go:embed assets/JetBrainsMono.ttf
 var fontData []byte
 
+//go:embed assets/gemtty.png
+var iconData []byte
+
 func init() {
 	runtime.LockOSThread()
+}
+
+// setWindowIcon usa o mesmo ícone instalado no menu de aplicativos.
+func setWindowIcon() {
+	// No Wayland o ícone é associado pelo app_id/.desktop e o GLFW não
+	// suporta definir o ícone da janela (apenas emite um aviso).
+	if os.Getenv("WAYLAND_DISPLAY") != "" {
+		return
+	}
+
+	icon := rl.LoadImageFromMemory(".png", iconData, int32(len(iconData)))
+	if icon == nil || icon.Data == nil {
+		return
+	}
+	rl.SetWindowIcon(*icon)
+	rl.UnloadImage(icon)
 }
 
 func runInitShaders() error {
@@ -59,6 +78,7 @@ func main() {
 
 	rl.SetConfigFlags(rl.FlagWindowResizable | rl.FlagWindowTransparent)
 	rl.InitWindow(1000, 600, "Gemtty")
+	setWindowIcon()
 	rl.SetExitKey(rl.KeyNull)
 	defer rl.CloseWindow()
 	rl.SetTargetFPS(int32(cfg.TargetFPS))

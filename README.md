@@ -172,6 +172,8 @@ O arquivo de configuração fica em `~/.config/gemtty/config.json`:
 ```
 
 - `font_family`: nome da família no sistema (ex.: `"MesloLGS Nerd Font Mono"`) ou caminho para `.ttf`/`.otf` (vazio usa a fonte embutida).
+- O menu `Ctrl+,` lista apenas as fontes monoespaçadas instaladas na máquina; a lista suspensa tem rolagem pelo mouse.
+- Fallback automático: Nerd Fonts instaladas são descobertas e carregadas em blocos, priorizando ícones de distribuição, branch e linguagens (Arch Linux, Git, Go, Python, Rust etc.), mesmo que a fonte principal seja outra.
 - `session_ui`: `"sidebar"`, `"topbar"` ou `"none"`.
 - Shaders personalizadas (`.glsl` ou `.fs`) podem ser colocadas em `~/.config/gemtty/shaders/`. Veja detalhes em [docs/SHADER_API.md](docs/SHADER_API.md).
 

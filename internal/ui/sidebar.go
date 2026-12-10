@@ -21,9 +21,32 @@ const (
 	doubleClickWindow       = 380 * time.Millisecond
 )
 
+// SidebarState controla como a sidebar se comporta em relação ao mouse.
+type SidebarState int
+
+const (
+	// SidebarAutoHide fica fechada e abre ao aproximar o mouse da borda esquerda.
+	SidebarAutoHide SidebarState = iota
+	// SidebarPinned fica sempre aberta, independente do mouse.
+	SidebarPinned
+	// SidebarClosed fica sempre fechada e ignora o mouse.
+	SidebarClosed
+)
+
+func (state SidebarState) Label() string {
+	switch state {
+	case SidebarPinned:
+		return "Sidebar fixa aberta"
+	case SidebarClosed:
+		return "Sidebar fechada"
+	default:
+		return "Sidebar automática (abre ao aproximar o mouse)"
+	}
+}
+
 type Sidebar struct {
+	State            SidebarState
 	IsOpen           bool
-	IsPinned         bool
 	CurrentWidth     float32
 	TargetWidth      float32
 	AnimSpeed        float32
@@ -40,8 +63,8 @@ type Sidebar struct {
 
 func NewSidebar() *Sidebar {
 	return &Sidebar{
+		State:           SidebarAutoHide,
 		IsOpen:          true,
-		IsPinned:        false,
 		CurrentWidth:    sidebarWidth,
 		TargetWidth:     sidebarWidth,
 		AnimSpeed:       16.0,
@@ -49,8 +72,16 @@ func NewSidebar() *Sidebar {
 	}
 }
 
+func (sidebar *Sidebar) IsPinned() bool {
+	return sidebar.State == SidebarPinned
+}
+
+func (sidebar *Sidebar) IsClosedFixed() bool {
+	return sidebar.State == SidebarClosed
+}
+
 func (sidebar *Sidebar) TerminalBounds(screenWidth, screenHeight float32) rl.Rectangle {
-	if !sidebar.IsPinned {
+	if !sidebar.IsPinned() {
 		return rl.NewRectangle(sidebar.CurrentWidth, 0, screenWidth-sidebar.CurrentWidth, screenHeight)
 	}
 	left := sidebar.CurrentWidth + 4
@@ -58,30 +89,60 @@ func (sidebar *Sidebar) TerminalBounds(screenWidth, screenHeight float32) rl.Rec
 }
 
 func (sidebar *Sidebar) GridBounds(screenWidth, screenHeight float32) rl.Rectangle {
-	if !sidebar.IsPinned {
+	if !sidebar.IsPinned() {
 		return rl.NewRectangle(sidebar.TargetWidth, 0, screenWidth-sidebar.TargetWidth, screenHeight)
 	}
 	left := sidebar.TargetWidth + 4
 	return rl.NewRectangle(left, 8, screenWidth-left-8, screenHeight-16)
 }
 
+// TogglePin mantém o botão interno da sidebar: fixa aberta ou volta ao
+// comportamento automático.
 func (sidebar *Sidebar) TogglePin() {
-	sidebar.IsPinned = !sidebar.IsPinned
-	if sidebar.IsPinned {
+	if sidebar.State == SidebarPinned {
+		sidebar.State = SidebarAutoHide
+		return
+	}
+	sidebar.State = SidebarPinned
+	sidebar.IsOpen = true
+	sidebar.TargetWidth = sidebarWidth
+}
+
+// CycleState alterna entre automática, fixa aberta e fechada fixa.
+func (sidebar *Sidebar) CycleState() SidebarState {
+	switch sidebar.State {
+	case SidebarPinned:
+		sidebar.State = SidebarClosed
+		sidebar.IsOpen = false
+		sidebar.TargetWidth = 0
+	case SidebarClosed:
+		sidebar.State = SidebarAutoHide
+	default:
+		sidebar.State = SidebarPinned
 		sidebar.IsOpen = true
 		sidebar.TargetWidth = sidebarWidth
 	}
+	return sidebar.State
 }
 
 func (sidebar *Sidebar) Update() bool {
-	prevOpen, prevPinned := sidebar.IsOpen, sidebar.IsPinned
+	prevOpen, prevPinned, prevState := sidebar.IsOpen, sidebar.IsPinned(), sidebar.State
 	mouse := rl.GetMousePosition()
 
 	toggleBtn := rl.NewRectangle(sidebarPadX, 14, 30, 30)
 	if sidebar.CurrentWidth > 30 && rl.IsMouseButtonPressed(rl.MouseLeftButton) && rl.CheckCollisionPointRec(mouse, toggleBtn) {
 		sidebar.TogglePin()
 	}
-	sidebar.IsOpen = sidebar.IsPinned || (mouse.X >= 0 && mouse.X <= 8) || (sidebar.IsOpen && mouse.X <= sidebar.CurrentWidth+15)
+
+	switch sidebar.State {
+	case SidebarPinned:
+		sidebar.IsOpen = true
+	case SidebarClosed:
+		sidebar.IsOpen = false
+	default:
+		sidebar.IsOpen = (mouse.X >= 0 && mouse.X <= 8) || (sidebar.IsOpen && mouse.X <= sidebar.CurrentWidth+15)
+	}
+
 	if sidebar.IsOpen {
 		sidebar.TargetWidth = sidebarWidth
 	} else {
@@ -94,7 +155,7 @@ func (sidebar *Sidebar) Update() bool {
 		sidebar.CurrentWidth += widthDiff * sidebar.AnimSpeed * rl.GetFrameTime()
 	}
 
-	return sidebar.IsOpen != prevOpen || sidebar.IsPinned != prevPinned
+	return sidebar.IsOpen != prevOpen || sidebar.IsPinned() != prevPinned || sidebar.State != prevState
 }
 
 func (sidebar *Sidebar) Draw(font rl.Font, state DrawState) UIAction {
@@ -104,9 +165,12 @@ func (sidebar *Sidebar) Draw(font rl.Font, state DrawState) UIAction {
 
 	bgAlpha := calcBgAlpha(state.Opacity)
 
-	// Se estiver totalmente fechada, desenha apenas uma linha sutil na borda esquerda como dica visual
+	// No modo automático, uma linha sutil indica que a sidebar abre pela borda.
+	// No modo fechado fixo não há dica, pois o mouse é ignorado.
 	if sidebar.CurrentWidth < 1 {
-		rl.DrawRectangle(0, 0, 2, int32(screenHeight), rl.NewColor(Theme.Accent.R, Theme.Accent.G, Theme.Accent.B, 90))
+		if !sidebar.IsClosedFixed() {
+			rl.DrawRectangle(0, 0, 2, int32(screenHeight), rl.NewColor(Theme.Accent.R, Theme.Accent.G, Theme.Accent.B, 90))
+		}
 		return action
 	}
 	sidebar.drawBackground(screenHeight, bgAlpha)
@@ -234,14 +298,14 @@ func (sidebar *Sidebar) drawHeader(font rl.Font, mouse rl.Vector2, bgAlpha uint8
 	btnHover := rl.CheckCollisionPointRec(mouse, toggleBtn)
 
 	iconCol := Theme.TextMuted
-	if sidebar.IsPinned {
+	if sidebar.IsPinned() {
 		rl.DrawRectangleRounded(toggleBtn, 0.28, 6, Theme.AccentSoft)
 		iconCol = Theme.Accent
 	} else if btnHover {
 		rl.DrawRectangleRounded(toggleBtn, 0.28, 6, Theme.Surface1)
 		iconCol = Theme.TextPrimary
 	}
-	DrawIconSidebar(toggleBtn.X+toggleBtn.Width/2, toggleBtn.Y+toggleBtn.Height/2, 15, sidebar.IsPinned, iconCol)
+	DrawIconSidebar(toggleBtn.X+toggleBtn.Width/2, toggleBtn.Y+toggleBtn.Height/2, 15, sidebar.IsPinned(), iconCol)
 
 	drawTextVCentered(font, "Gemtty", toggleBtn.X+toggleBtn.Width+10, toggleBtn.Y, toggleBtn.Height, 16, Theme.TextPrimary)
 }

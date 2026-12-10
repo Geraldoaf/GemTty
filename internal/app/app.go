@@ -36,9 +36,9 @@ type App struct {
 	charWidth       int
 	charHeight      int
 
-	sessionUI ui.SessionUI
-	settings  *ui.SettingsModal
-	searchBar *ui.SearchBar
+	sessionUI     ui.SessionUI
+	settings      *ui.SettingsModal
+	searchBar     *ui.SearchBar
 	vault         *vault.Vault
 	vaultModal    *ui.VaultModal
 	vaultUnlockCh chan error
@@ -683,6 +683,18 @@ func (app *App) applySessionUI(mode string) {
 	app.resizeAllPanes()
 }
 
+// cycleSidebarState alterna entre sidebar automática, fixa aberta e fechada fixa.
+func (app *App) cycleSidebarState() bool {
+	sidebar, ok := app.sessionUI.(*ui.Sidebar)
+	if !ok {
+		return false
+	}
+	state := sidebar.CycleState()
+	app.showToast(state.Label())
+	app.resizeAllPanes()
+	return true
+}
+
 func (app *App) saveCurrentConfig() {
 	app.cfg.BackgroundOpacity = app.opacity
 	if app.presetIdx == 0 {
@@ -1302,6 +1314,10 @@ func (app *App) Update() {
 		app.searchBar.Toggle()
 		app.updateSearchHighlights(true)
 		uiShortcutUsed = true
+	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyB) {
+		if app.cycleSidebarState() {
+			uiShortcutUsed = true
+		}
 	} else if app.searchBar.Open {
 		act := app.searchBar.HandleInput()
 		if act.Closed {
@@ -1633,7 +1649,7 @@ func (app *App) Draw() {
 		app.handleVaultAction(vAct)
 	}
 	app.drawConfirmModal()
-	if sb, ok := app.sessionUI.(*ui.Sidebar); ok && sb.IsPinned {
+	if sb, ok := app.sessionUI.(*ui.Sidebar); ok && sb.IsPinned() {
 		rl.DrawRectangleRoundedLinesEx(termBounds, 0.02, 10, 1.5, rl.NewColor(255, 250, 240, 36))
 	}
 	rl.EndBlendMode()

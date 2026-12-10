@@ -133,6 +133,7 @@ absoluto do binário, então funciona mesmo quando `~/.local/bin` não está no
 | `Ctrl + Shift + T` | Nova aba |
 | `Ctrl + Shift + G` | Novo grupo customizado (duplo clique na Sidebar para renomear) |
 | `Ctrl + Shift + L` | Alternar grupo entre modo Abas e modo Tiling |
+| `Ctrl + Shift + B` | Alternar sidebar: automática → fixa aberta → fechada fixa |
 | `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Dividir painel (*dwindle*) |
 | `Ctrl + Alt + Setas` ou `Ctrl + Alt + H/J/K/L` | Mover foco entre painéis (vim motions) |
 | `Ctrl + Alt + Shift + Setas` ou `Ctrl + Alt + Shift + H/J/K/L` | Redimensionar painéis (ou arrastar a divisória) |

@@ -172,6 +172,8 @@ Configuration is stored in `~/.config/gemtty/config.json`:
 ```
 
 - `font_family`: system font family name (e.g. `"MesloLGS Nerd Font Mono"`) or path to a `.ttf`/`.otf` file (empty uses the built-in font).
+- The `Ctrl+,` menu lists every font installed on the machine; the dropdown is mouse-scrollable.
+- Automatic fallback: installed Nerd Fonts are discovered and loaded in chunks, prioritizing distribution, branch, and language icons (Arch Linux, Git, Go, Python, Rust, etc.), even when the primary font is something else.
 - `session_ui`: `"sidebar"`, `"topbar"`, or `"none"`.
 - Custom shaders (`.glsl` or `.fs`) can be placed in `~/.config/gemtty/shaders/`. See [docs/SHADER_API.md](docs/SHADER_API.md) for full details.
 

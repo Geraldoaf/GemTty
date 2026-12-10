@@ -7,13 +7,26 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	rl "github.com/gen2brain/raylib-go/raylib"
 )
 
 const (
-	maxPrimaryAtlasCodepoints  = 5000
-	maxFallbackAtlasCodepoints = 4096
+	maxPrimaryAtlasCodepoints = 5000
+	fallbackChunkSize         = 2048
+	maxGenericFallback        = 8192
+	nerdFontPUAThreshold      = 100
+)
+
+type fontEntry struct {
+	File   string
+	Family string
+}
+
+var (
+	systemFontsOnce    sync.Once
+	systemFontsEntries []fontEntry
 )
 
 func loadFontSet(family string, size int) terminal.FontSet {
@@ -22,11 +35,13 @@ func loadFontSet(family string, size int) terminal.FontSet {
 		regularGlyphs map[rune]struct{}
 		regularPath   string
 		codepoints    []rune
+		primary       []rune
 	)
 
 	if resolved := resolveFontPath(family); resolved != "" {
 		if data, err := os.ReadFile(resolved); err == nil {
-			codepoints = filterCodepointsForAtlas(getTerminalCodepoints(data), maxPrimaryAtlasCodepoints)
+			primary = getTerminalCodepoints(data)
+			codepoints = filterCodepointsForAtlas(primary, maxPrimaryAtlasCodepoints)
 			f := rl.LoadFontEx(resolved, int32(size), codepoints, int32(len(codepoints)))
 			if f.Texture.ID != 0 {
 				rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
@@ -38,7 +53,8 @@ func loadFontSet(family string, size int) terminal.FontSet {
 	}
 
 	if regular.Texture.ID == 0 {
-		codepoints = filterCodepointsForAtlas(getTerminalCodepoints(fontData), maxPrimaryAtlasCodepoints)
+		primary = getTerminalCodepoints(fontData)
+		codepoints = filterCodepointsForAtlas(primary, maxPrimaryAtlasCodepoints)
 		regular = rl.LoadFontFromMemory(".ttf", fontData, int32(size), codepoints)
 		rl.SetTextureFilter(regular.Texture, rl.FilterBilinear)
 		regularGlyphs = runeSliceToSet(codepoints)
@@ -49,9 +65,9 @@ func loadFontSet(family string, size int) terminal.FontSet {
 		baseFamily = "JetBrains Mono"
 	}
 
-	bold, boldGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Bold", "monospace:style=Bold")
-	italic, italicGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Italic", "monospace:style=Italic")
-	boldItalic, boldItalicGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Bold Italic", "monospace:style=Bold Italic")
+	bold, boldGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Bold")
+	italic, italicGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Italic")
+	boldItalic, boldItalicGlyphs := loadSystemFontVariant(size, codepoints, baseFamily+":style=Bold Italic")
 
 	fs := terminal.FontSet{
 		Regular:          regular,
@@ -64,60 +80,121 @@ func loadFontSet(family string, size int) terminal.FontSet {
 		BoldItalicGlyphs: boldItalicGlyphs,
 	}
 
-	fallbackQueries := []string{
-		"Symbols Nerd Font Mono",
-		"Symbols Nerd Font",
+	// Cópia separada: os glifos de fallback não podem entrar em RegularGlyphs,
+	// senão HasGlyph passaria a considerar que a fonte principal cobre tudo.
+	loaded := make(map[rune]struct{}, len(regularGlyphs))
+	for cp := range regularGlyphs {
+		loaded[cp] = struct{}{}
+	}
+
+	seenPaths := make(map[string]bool)
+	if regularPath != "" {
+		seenPaths[regularPath] = true
+	}
+
+	// Se a fonte principal já é uma Nerd Font, carregamos os codepoints que não
+	// couberam no atlas principal a partir do mesmo arquivo. Assim ícones dos
+	// planos suplementares (Arch, por exemplo) continuam disponíveis.
+	if regularPath != "" && hasNerdFontGlyphs(primary) {
+		loadFallbackFont(&fs, loaded, regularPath, size, fallbackChunkSize, 0)
+	} else if nerdFamily := preferredNerdFontFamily(loadSystemFontEntries()); nerdFamily != "" {
+		if path := matchFontFile(nerdFamily); path != "" && !seenPaths[path] {
+			seenPaths[path] = true
+			loadFallbackFont(&fs, loaded, path, size, fallbackChunkSize, 0)
+		}
+	}
+
+	genericQueries := []string{
 		"Noto Sans Symbols 2",
 		"Symbola",
 		"DejaVu Sans",
 		"Noto Sans CJK SC",
 		"Noto Color Emoji",
 	}
-	seenPaths := make(map[string]bool)
-	if regularPath != "" {
-		seenPaths[regularPath] = true
-	}
-	for _, query := range fallbackQueries {
+	for _, query := range genericQueries {
 		path := matchFontFile(query)
 		if path == "" || seenPaths[path] {
 			continue
 		}
 		seenPaths[path] = true
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		fbCodepoints := filterFallbackCodepoints(data, maxFallbackAtlasCodepoints)
-		if len(fbCodepoints) == 0 {
-			continue
-		}
-		f := rl.LoadFontEx(path, int32(size), fbCodepoints, int32(len(fbCodepoints)))
-		if f.Texture.ID != 0 {
-			rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
-			fs.Fallback = append(fs.Fallback, f)
-			fs.FallbackGlyphs = append(fs.FallbackGlyphs, runeSliceToSet(fbCodepoints))
-		}
+		loadFallbackFont(&fs, loaded, path, size, fallbackChunkSize, maxGenericFallback)
 	}
 	return fs
 }
 
-func loadSystemFontVariant(size int, fallbackCodepoints []int32, queries ...string) (rl.Font, map[rune]struct{}) {
-	for _, q := range queries {
-		path := matchFontFile(q)
-		if path == "" {
-			continue
-		}
-		cps := fallbackCodepoints
-		if data, err := os.ReadFile(path); err == nil {
-			if extracted := filterCodepointsForAtlas(getTerminalCodepoints(data), maxPrimaryAtlasCodepoints); len(extracted) > 0 {
-				cps = extracted
+// loadFallbackFont carrega uma fonte de fallback em blocos de chunkSize
+// codepoints. maxCodepoints == 0 significa sem limite (usado para Nerd Fonts).
+func loadFallbackFont(fs *terminal.FontSet, loaded map[rune]struct{}, path string, size, chunkSize, maxCodepoints int) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+
+	total := 0
+	for _, chunk := range fallbackCodepointChunks(data, chunkSize, loaded) {
+		if maxCodepoints > 0 {
+			remaining := maxCodepoints - total
+			if remaining <= 0 {
+				break
+			}
+			if len(chunk) > remaining {
+				chunk = chunk[:remaining]
 			}
 		}
-		f := rl.LoadFontEx(path, int32(size), cps, int32(len(cps)))
-		if f.Texture.ID != 0 {
-			rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
-			return f, runeSliceToSet(cps)
+		if len(chunk) == 0 {
+			continue
 		}
+
+		f := rl.LoadFontEx(path, int32(size), chunk, int32(len(chunk)))
+		if f.Texture.ID == 0 {
+			continue
+		}
+		rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
+		fs.Fallback = append(fs.Fallback, f)
+
+		glyphs := runeSliceToSet(chunk)
+		fs.FallbackGlyphs = append(fs.FallbackGlyphs, glyphs)
+		for cp := range glyphs {
+			loaded[cp] = struct{}{}
+		}
+		total += len(chunk)
+	}
+	return total
+}
+
+// hasNerdFontGlyphs distingue uma Nerd Font de uma fonte comum que possui
+// apenas alguns poucos símbolos PUA (o Hack, por exemplo, tem só os
+// separadores powerline).
+func hasNerdFontGlyphs(codepoints []rune) bool {
+	count := 0
+	for _, cp := range codepoints {
+		if isNerdFontPUABMP(cp) || isNerdFontPUASupplementary(cp) {
+			count++
+			if count >= nerdFontPUAThreshold {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func loadSystemFontVariant(size int, fallbackCodepoints []rune, query string) (rl.Font, map[rune]struct{}) {
+	path := matchFontFile(query)
+	if path == "" {
+		return rl.Font{}, nil
+	}
+
+	cps := fallbackCodepoints
+	if data, err := os.ReadFile(path); err == nil {
+		if extracted := filterCodepointsForAtlas(getTerminalCodepoints(data), maxPrimaryAtlasCodepoints); len(extracted) > 0 {
+			cps = extracted
+		}
+	}
+
+	f := rl.LoadFontEx(path, int32(size), cps, int32(len(cps)))
+	if f.Texture.ID != 0 {
+		rl.SetTextureFilter(f.Texture, rl.FilterBilinear)
+		return f, runeSliceToSet(cps)
 	}
 	return rl.Font{}, nil
 }
@@ -139,33 +216,198 @@ func resolveFontPath(family string) string {
 	return matchFontFile(family)
 }
 
+type fcMatchResult struct {
+	File   string
+	Family string
+}
+
+func parseFCMatch(output string) fcMatchResult {
+	output = strings.TrimSpace(output)
+	parts := strings.SplitN(output, "\t", 2)
+	result := fcMatchResult{File: strings.TrimSpace(parts[0])}
+	if len(parts) == 2 {
+		result.Family = strings.TrimSpace(parts[1])
+	}
+	return result
+}
+
+func normalizeFamily(name string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(name))), " ")
+}
+
+func isGenericFontQuery(query string) bool {
+	switch normalizeFamily(query) {
+	case "monospace", "mono", "sans", "sans-serif", "serif", "cursive", "fantasy", "system-ui", "emoji", "math":
+		return true
+	}
+	return false
+}
+
+// normalizeQueryFamily devolve a família pedida, removendo sufixos de estilo.
+// Consultas genéricas (monospace, sans...) retornam "" e não são validadas,
+// pois o fontconfig pode resolvê-las para qualquer família instalada.
+func normalizeQueryFamily(query string) string {
+	if idx := strings.Index(query, ":"); idx >= 0 {
+		query = query[:idx]
+	}
+	query = normalizeFamily(query)
+	if query == "" || isGenericFontQuery(query) {
+		return ""
+	}
+	return query
+}
+
+func familyMatchesQuery(resultFamily, query string) bool {
+	wanted := normalizeQueryFamily(query)
+	if wanted == "" {
+		return true
+	}
+	for _, family := range strings.Split(resultFamily, ",") {
+		if normalizeFamily(family) == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+// matchFontFile usa o fc-match, mas rejeita resultados que não correspondem à
+// família pedida. O fc-match nunca falha: quando a fonte não existe ele devolve
+// a melhor alternativa instalada.
 func matchFontFile(pattern string) string {
-	out, err := exec.Command("fc-match", "-f", "%{file}", pattern).Output()
+	out, err := exec.Command("fc-match", "-f", "%{file}\t%{family}", pattern).Output()
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	result := parseFCMatch(string(out))
+	if result.File == "" {
+		return ""
+	}
+	if !familyMatchesQuery(result.Family, pattern) {
+		return ""
+	}
+	return result.File
 }
 
-// listAvailableFonts retorna "" (embutida) seguido das famílias monoespaçadas/Nerd Fonts instaladas.
-func listAvailableFonts() []string {
-	result := []string{""}
-	out, err := exec.Command("fc-list", ":spacing=100", "family").Output()
-	if err != nil {
-		return result
-	}
-	seen := map[string]bool{"": true}
-	var families []string
-	for _, line := range strings.Split(string(out), "\n") {
-		for _, part := range strings.Split(line, ",") {
-			name := strings.TrimSpace(part)
-			if name == "" || seen[name] {
+func parseFontList(output string) []fontEntry {
+	var entries []fontEntry
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\t", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		file := strings.TrimSpace(parts[0])
+		if file == "" {
+			continue
+		}
+		for _, family := range strings.Split(parts[1], ",") {
+			family = strings.TrimSpace(family)
+			if family == "" {
 				continue
 			}
-			seen[name] = true
-			families = append(families, name)
+			entries = append(entries, fontEntry{File: file, Family: family})
 		}
 	}
-	sort.Strings(families)
-	return append(result, families...)
+	return entries
+}
+
+func loadSystemFontEntries() []fontEntry {
+	systemFontsOnce.Do(func() {
+		out, err := exec.Command("fc-list", "-f", "%{file}\t%{family}\n").Output()
+		if err != nil {
+			return
+		}
+		systemFontsEntries = parseFontList(string(out))
+	})
+	return systemFontsEntries
+}
+
+func isNerdFontFamily(family string) bool {
+	normalized := normalizeFamily(family)
+	if strings.Contains(normalized, "nerd font") {
+		return true
+	}
+	tokens := strings.Fields(normalized)
+	return len(tokens) > 0 && tokens[len(tokens)-1] == "nf"
+}
+
+var preferredNerdFamilies = []string{
+	"symbols nerd font mono",
+	"symbols nerd font",
+	"notosansm nerd font",
+	"ubuntumono nerd font",
+	"ubuntu nerd font",
+}
+
+func nerdFontFamilyScore(family string) int {
+	normalized := normalizeFamily(family)
+	for idx, preferred := range preferredNerdFamilies {
+		if normalized == preferred {
+			return idx
+		}
+	}
+	if strings.Contains(normalized, "mono") {
+		return len(preferredNerdFamilies)
+	}
+	return len(preferredNerdFamilies) + 1
+}
+
+func prioritizeNerdFamilies(families []string) []string {
+	sort.SliceStable(families, func(i, j int) bool {
+		scoreI, scoreJ := nerdFontFamilyScore(families[i]), nerdFontFamilyScore(families[j])
+		if scoreI != scoreJ {
+			return scoreI < scoreJ
+		}
+		return normalizeFamily(families[i]) < normalizeFamily(families[j])
+	})
+	return families
+}
+
+func preferredNerdFontFamily(entries []fontEntry) string {
+	seen := make(map[string]bool)
+	var families []string
+	for _, entry := range entries {
+		key := normalizeFamily(entry.Family)
+		if key == "" || seen[key] || !isNerdFontFamily(entry.Family) {
+			continue
+		}
+		seen[key] = true
+		families = append(families, entry.Family)
+	}
+	if len(families) == 0 {
+		return ""
+	}
+	prioritizeNerdFamilies(families)
+	return families[0]
+}
+
+func availableFontFamilies(entries []fontEntry) []string {
+	seen := make(map[string]bool)
+	families := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		key := normalizeFamily(entry.Family)
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		families = append(families, entry.Family)
+	}
+	sort.Slice(families, func(i, j int) bool {
+		left, right := normalizeFamily(families[i]), normalizeFamily(families[j])
+		if left == right {
+			return families[i] < families[j]
+		}
+		return left < right
+	})
+	return families
+}
+
+// listAvailableFonts retorna "" (embutida) seguido de todas as famílias
+// instaladas na máquina.
+func listAvailableFonts() []string {
+	result := []string{""}
+	return append(result, availableFontFamilies(loadSystemFontEntries())...)
 }

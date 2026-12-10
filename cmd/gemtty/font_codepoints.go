@@ -67,21 +67,93 @@ func filterCodepointsForAtlas(codepoints []rune, maxCount int) []rune {
 	return result
 }
 
-// filterFallbackCodepoints extrai codepoints não-ASCII de uma fonte de fallback,
-// priorizando ícones Nerd Font (PUA) e símbolos Unicode sem duplicar ASCII.
-func filterFallbackCodepoints(ttfData []byte, maxCount int) []rune {
+// isNerdFontPUABMP identifica o bloco BMP da Private Use Area usado por Nerd Fonts.
+func isNerdFontPUABMP(cp rune) bool {
+	return cp >= 0xE000 && cp <= 0xF8FF
+}
+
+// isNerdFontPUASupplementary identifica os planos suplementares usados pelas
+// Nerd Fonts modernas (Material Design Icons, por exemplo).
+func isNerdFontPUASupplementary(cp rune) bool {
+	return (cp >= 0xF0000 && cp <= 0xFFFFD) || (cp >= 0x100000 && cp <= 0x10FFFD)
+}
+
+func isSymbolOrBoxCodepoint(cp rune) bool {
+	return cp >= 0x2000 && cp <= 0x2BFF
+}
+
+// prioritizeFallbackCodepoints reordena uma lista de fallback para carregar
+// primeiro os glifos de Nerd Fonts. Isso garante que ícones de linguagem,
+// distribuições e branches nunca sejam descartados por limites de atlas.
+func prioritizeFallbackCodepoints(codepoints []rune) []rune {
+	var (
+		puaBMP  []rune
+		puaSupp []rune
+		symbols []rune
+		other   []rune
+	)
+
+	for _, cp := range codepoints {
+		switch {
+		case isNerdFontPUABMP(cp):
+			puaBMP = append(puaBMP, cp)
+		case isNerdFontPUASupplementary(cp):
+			puaSupp = append(puaSupp, cp)
+		case isSymbolOrBoxCodepoint(cp):
+			symbols = append(symbols, cp)
+		default:
+			other = append(other, cp)
+		}
+	}
+
+	result := make([]rune, 0, len(codepoints))
+	result = append(result, puaBMP...)
+	result = append(result, puaSupp...)
+	result = append(result, symbols...)
+	result = append(result, other...)
+	return result
+}
+
+// chunkCodepoints divide os codepoints em blocos com tamanho fixo para que cada
+// textura de atlas do Raylib fique em um tamanho seguro.
+func chunkCodepoints(codepoints []rune, chunkSize int) [][]rune {
+	if chunkSize <= 0 || len(codepoints) == 0 {
+		return nil
+	}
+
+	chunks := make([][]rune, 0, (len(codepoints)+chunkSize-1)/chunkSize)
+	for start := 0; start < len(codepoints); start += chunkSize {
+		end := start + chunkSize
+		if end > len(codepoints) {
+			end = len(codepoints)
+		}
+		chunks = append(chunks, codepoints[start:end])
+	}
+	return chunks
+}
+
+// fallbackCodepointChunks extrai os codepoints não-ASCII de uma fonte de
+// fallback, remove os que já foram carregados e devolve os restantes em blocos
+// priorizados para Nerd Fonts.
+func fallbackCodepointChunks(ttfData []byte, chunkSize int, alreadyLoaded map[rune]struct{}) [][]rune {
 	extracted := extractTTFCodepoints(ttfData)
 	if len(extracted) == 0 {
 		return nil
 	}
 
-	var nonASCII []rune
+	nonASCII := make([]rune, 0, len(extracted))
 	for _, cp := range extracted {
-		if cp >= 0x00A0 {
-			nonASCII = append(nonASCII, cp)
+		if cp < 0x00A0 {
+			continue
 		}
+		if alreadyLoaded != nil {
+			if _, ok := alreadyLoaded[cp]; ok {
+				continue
+			}
+		}
+		nonASCII = append(nonASCII, cp)
 	}
-	return filterCodepointsForAtlas(nonASCII, maxCount)
+	return chunkCodepoints(prioritizeFallbackCodepoints(nonASCII), chunkSize)
 }
 
 func fallbackTerminalCodepoints() []rune {

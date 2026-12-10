@@ -360,8 +360,9 @@ func fontDisplayName(family string, maxLen int) string {
 	if disp == "" {
 		disp = "JetBrains Mono (embutida)"
 	}
-	if maxLen > 3 && len(disp) > maxLen {
-		disp = disp[:maxLen-3] + "..."
+	runes := []rune(disp)
+	if maxLen > 3 && len(runes) > maxLen {
+		disp = string(runes[:maxLen-3]) + "..."
 	}
 	return disp
 }
@@ -384,8 +385,7 @@ func (modal *SettingsModal) drawFontSection(font rl.Font, boxRect rl.Rectangle, 
 					break
 				}
 			}
-			maxVisible := 7
-			maxOffset := len(availableFonts) - maxVisible
+			maxOffset := len(availableFonts) - fontDropdownMaxVisible
 			if maxOffset < 0 {
 				maxOffset = 0
 			}
@@ -397,17 +397,27 @@ func (modal *SettingsModal) drawFontSection(font rl.Font, boxRect rl.Rectangle, 
 	return triggerRect
 }
 
+const (
+	fontDropdownItemHeight = float32(28)
+	fontDropdownMaxVisible = 8
+)
+
 func (modal *SettingsModal) drawFontDropdown(font rl.Font, triggerRect rl.Rectangle, fontFamily string, availableFonts []string, mouse rl.Vector2, action *SettingsAction) {
 	if len(availableFonts) == 0 {
 		return
 	}
-	maxVisible := 7
+
 	visibleCount := len(availableFonts)
-	if visibleCount > maxVisible {
-		visibleCount = maxVisible
+	if visibleCount > fontDropdownMaxVisible {
+		visibleCount = fontDropdownMaxVisible
 	}
-	itemHeight := float32(28)
-	listRect := rl.NewRectangle(triggerRect.X, triggerRect.Y+triggerRect.Height+4, triggerRect.Width, float32(visibleCount)*itemHeight)
+	listHeight := float32(visibleCount) * fontDropdownItemHeight
+	listRect := rl.NewRectangle(triggerRect.X, triggerRect.Y+triggerRect.Height+4, triggerRect.Width, listHeight)
+
+	// Quando não há espaço abaixo, abre para cima para não sair da tela.
+	if screenHeight := float32(rl.GetScreenHeight()); listRect.Y+listRect.Height > screenHeight-8 {
+		listRect.Y = triggerRect.Y - listRect.Height - 4
+	}
 
 	if rl.CheckCollisionPointRec(mouse, listRect) {
 		if wheel := rl.GetMouseWheelMove(); wheel != 0 {
@@ -427,13 +437,18 @@ func (modal *SettingsModal) drawFontDropdown(font rl.Font, triggerRect rl.Rectan
 
 	DrawCard(listRect, 0.04)
 
+	scrollable := len(availableFonts) > visibleCount
+	textMaxLen := 36
+	if scrollable {
+		textMaxLen = 31
+	}
 	for i := 0; i < visibleCount; i++ {
 		idx := modal.FontScrollOffset + i
 		if idx >= len(availableFonts) {
 			break
 		}
 		item := availableFonts[idx]
-		itemRect := rl.NewRectangle(listRect.X+2, listRect.Y+float32(i)*itemHeight, listRect.Width-4, itemHeight)
+		itemRect := rl.NewRectangle(listRect.X+2, listRect.Y+float32(i)*fontDropdownItemHeight, listRect.Width-4, fontDropdownItemHeight)
 		hovered := rl.CheckCollisionPointRec(mouse, itemRect)
 		selected := item == fontFamily
 		if selected {
@@ -441,7 +456,7 @@ func (modal *SettingsModal) drawFontDropdown(font rl.Font, triggerRect rl.Rectan
 		} else if hovered {
 			rl.DrawRectangleRec(itemRect, rl.ColorAlpha(Theme.TextPrimary, 0.12))
 		}
-		rl.DrawTextEx(font, fontDisplayName(item, 36), rl.NewVector2(itemRect.X+10, itemRect.Y+6), 13, 0, Theme.TextPrimary)
+		rl.DrawTextEx(font, fontDisplayName(item, textMaxLen), rl.NewVector2(itemRect.X+10, itemRect.Y+6), 13, 0, Theme.TextPrimary)
 
 		if hovered && rl.IsMouseButtonPressed(rl.MouseLeftButton) {
 			chosen := item
@@ -449,6 +464,23 @@ func (modal *SettingsModal) drawFontDropdown(font rl.Font, triggerRect rl.Rectan
 			modal.FontDropdownOpen = false
 			return
 		}
+	}
+
+	if scrollable {
+		trackWidth := float32(6)
+		track := rl.NewRectangle(listRect.X+listRect.Width-trackWidth-4, listRect.Y+6, trackWidth, listRect.Height-12)
+		rl.DrawRectangleRounded(track, 0.5, 4, rl.ColorAlpha(Theme.TextPrimary, 0.10))
+
+		thumbHeight := track.Height * float32(visibleCount) / float32(len(availableFonts))
+		if thumbHeight < 20 {
+			thumbHeight = 20
+		}
+		progress := float32(0)
+		if maxOffset > 0 {
+			progress = float32(modal.FontScrollOffset) / float32(maxOffset)
+		}
+		thumb := rl.NewRectangle(track.X, track.Y+(track.Height-thumbHeight)*progress, trackWidth, thumbHeight)
+		rl.DrawRectangleRounded(thumb, 0.5, 4, rl.ColorAlpha(Theme.Accent, 0.75))
 	}
 
 	if rl.IsMouseButtonPressed(rl.MouseLeftButton) && !rl.CheckCollisionPointRec(mouse, listRect) && !rl.CheckCollisionPointRec(mouse, triggerRect) {

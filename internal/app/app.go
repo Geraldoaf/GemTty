@@ -1146,19 +1146,35 @@ func (app *App) cycleMemberInActiveGroup(forward bool) {
 	app.focusPane(members[nextPos])
 }
 
-func pressedDirectionKey() (layout.Direction, bool) {
-	switch {
-	case rl.IsKeyPressed(rl.KeyLeft):
+// directionForKey mapeia teclas de direção (setas e vim motions) para uma
+// direção de navegação entre painéis.
+func directionForKey(key int32) (layout.Direction, bool) {
+	switch key {
+	case rl.KeyLeft, rl.KeyH:
 		return layout.DirLeft, true
-	case rl.IsKeyPressed(rl.KeyRight):
+	case rl.KeyRight, rl.KeyL:
 		return layout.DirRight, true
-	case rl.IsKeyPressed(rl.KeyUp):
+	case rl.KeyUp, rl.KeyK:
 		return layout.DirUp, true
-	case rl.IsKeyPressed(rl.KeyDown):
+	case rl.KeyDown, rl.KeyJ:
 		return layout.DirDown, true
 	default:
 		return 0, false
 	}
+}
+
+func pressedDirectionKey() (layout.Direction, bool) {
+	for _, key := range [...]int32{
+		rl.KeyLeft, rl.KeyH,
+		rl.KeyRight, rl.KeyL,
+		rl.KeyUp, rl.KeyK,
+		rl.KeyDown, rl.KeyJ,
+	} {
+		if rl.IsKeyPressed(key) {
+			return directionForKey(key)
+		}
+	}
+	return 0, false
 }
 
 func (app *App) handleVaultAction(act ui.VaultAction) {

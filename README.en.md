@@ -134,11 +134,11 @@ script also refreshes the application menu cache automatically.
 | `Ctrl + Shift + G` | New custom group (double-click in Sidebar to rename) |
 | `Ctrl + Shift + L` | Toggle current group between Tabs and Tiling mode |
 | `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Split pane (*dwindle*) |
-| `Ctrl + Alt + Arrows` | Move focus between panes |
-| `Ctrl + Alt + Shift + Arrows` | Resize panes (or drag the divider) |
+| `Ctrl + Alt + Arrows` or `Ctrl + Alt + H/J/K/L` | Move focus between panes (vim motions) |
+| `Ctrl + Alt + Shift + Arrows` or `Ctrl + Alt + Shift + H/J/K/L` | Resize panes (or drag the divider) |
 | `Ctrl + Shift + E` | Toggle parent split axis (horizontal / vertical) |
 | `Ctrl + Shift + X` | Swap child order in split |
-| `Alt + Shift + Arrows` | Swap focused pane with neighbor |
+| `Alt + Shift + Arrows` or `Alt + Shift + H/J/K/L` | Swap focused pane with neighbor |
 | `Ctrl + Shift + Z` | Toggle zoom on focused pane |
 | `Ctrl + Shift + W` | Close focused pane or tab |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Next / previous tab |

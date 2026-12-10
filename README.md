@@ -134,11 +134,11 @@ absoluto do binário, então funciona mesmo quando `~/.local/bin` não está no
 | `Ctrl + Shift + G` | Novo grupo customizado (duplo clique na Sidebar para renomear) |
 | `Ctrl + Shift + L` | Alternar grupo entre modo Abas e modo Tiling |
 | `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Dividir painel (*dwindle*) |
-| `Ctrl + Alt + Setas` | Mover foco entre painéis |
-| `Ctrl + Alt + Shift + Setas` | Redimensionar painéis (ou arrastar a divisória) |
+| `Ctrl + Alt + Setas` ou `Ctrl + Alt + H/J/K/L` | Mover foco entre painéis (vim motions) |
+| `Ctrl + Alt + Shift + Setas` ou `Ctrl + Alt + Shift + H/J/K/L` | Redimensionar painéis (ou arrastar a divisória) |
 | `Ctrl + Shift + E` | Inverter eixo do split (horizontal / vertical) |
 | `Ctrl + Shift + X` | Inverter a ordem dos painéis no split |
-| `Alt + Shift + Setas` | Trocar posição (*swap*) com o painel vizinho |
+| `Alt + Shift + Setas` ou `Alt + Shift + H/J/K/L` | Trocar posição (*swap*) com o painel vizinho |
 | `Ctrl + Shift + Z` | Zoom no painel focado |
 | `Ctrl + Shift + W` | Fechar painel ou aba |
 | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Próxima aba / aba anterior |

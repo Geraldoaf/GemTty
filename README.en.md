@@ -133,6 +133,7 @@ script also refreshes the application menu cache automatically.
 | `Ctrl + Shift + T` | New tab |
 | `Ctrl + Shift + G` | New custom group (double-click in Sidebar to rename) |
 | `Ctrl + Shift + L` | Toggle current group between Tabs and Tiling mode |
+| `Ctrl + Shift + B` | Cycle sidebar: auto-hide → pinned open → closed fixed |
 | `Ctrl + Shift + Enter` / `Ctrl + Shift + D` | Split pane (*dwindle*) |
 | `Ctrl + Alt + Arrows` | Move focus between panes |
 | `Ctrl + Alt + Shift + Arrows` | Resize panes (or drag the divider) |

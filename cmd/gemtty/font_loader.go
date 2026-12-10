@@ -1,11 +1,13 @@
 package main
 
 import (
+	"encoding/binary"
 	"gemtty/internal/terminal"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -20,8 +22,9 @@ const (
 )
 
 type fontEntry struct {
-	File   string
-	Family string
+	File    string
+	Family  string
+	Spacing int
 }
 
 var (
@@ -295,20 +298,26 @@ func parseFontList(output string) []fontEntry {
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) < 2 {
 			continue
 		}
 		file := strings.TrimSpace(parts[0])
 		if file == "" {
 			continue
 		}
+		spacing := 0
+		if len(parts) == 3 {
+			if value, err := strconv.Atoi(strings.TrimSpace(parts[2])); err == nil {
+				spacing = value
+			}
+		}
 		for _, family := range strings.Split(parts[1], ",") {
 			family = strings.TrimSpace(family)
 			if family == "" {
 				continue
 			}
-			entries = append(entries, fontEntry{File: file, Family: family})
+			entries = append(entries, fontEntry{File: file, Family: family, Spacing: spacing})
 		}
 	}
 	return entries
@@ -316,13 +325,94 @@ func parseFontList(output string) []fontEntry {
 
 func loadSystemFontEntries() []fontEntry {
 	systemFontsOnce.Do(func() {
-		out, err := exec.Command("fc-list", "-f", "%{file}\t%{family}\n").Output()
+		out, err := exec.Command("fc-list", "-f", "%{file}\t%{family}\t%{spacing}\n").Output()
 		if err != nil {
 			return
 		}
 		systemFontsEntries = parseFontList(string(out))
 	})
 	return systemFontsEntries
+}
+
+// isMonospaceFontFile identifica fontes monoespaçadas pelas métricas do próprio
+// arquivo. Muitas fontes mono (inclusive Noto Sans Mono e Nerd Fonts) não
+// declaram spacing=100 no fontconfig, então olhamos o flag isFixedPitch da
+// tabela post e a proporção PANOSE da tabela OS/2.
+func isMonospaceFontFile(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	fileSize := info.Size()
+
+	header := make([]byte, 12)
+	if _, err := file.ReadAt(header, 0); err != nil {
+		return false
+	}
+
+	var base int64
+	if string(header[0:4]) == "ttcf" {
+		offsetBytes := make([]byte, 4)
+		if _, err := file.ReadAt(offsetBytes, 12); err != nil {
+			return false
+		}
+		base = int64(binary.BigEndian.Uint32(offsetBytes))
+		if _, err := file.ReadAt(header, base); err != nil {
+			return false
+		}
+	}
+
+	numTables := int(binary.BigEndian.Uint16(header[4:6]))
+	if numTables <= 0 || numTables > 4096 {
+		return false
+	}
+
+	records := make([]byte, numTables*16)
+	if _, err := file.ReadAt(records, base+12); err != nil {
+		return false
+	}
+
+	for tableIdx := 0; tableIdx < numTables; tableIdx++ {
+		record := records[tableIdx*16 : (tableIdx+1)*16]
+		tag := string(record[0:4])
+		offset := int64(binary.BigEndian.Uint32(record[8:12]))
+		length := int64(binary.BigEndian.Uint32(record[12:16]))
+		if offset < 0 || length < 0 || offset+length > fileSize {
+			continue
+		}
+
+		switch tag {
+		case "post":
+			if length < 16 {
+				continue
+			}
+			data := make([]byte, 16)
+			if _, err := file.ReadAt(data, offset); err != nil {
+				continue
+			}
+			if binary.BigEndian.Uint32(data[12:16]) != 0 {
+				return true
+			}
+		case "OS/2":
+			if length < 42 {
+				continue
+			}
+			panose := make([]byte, 10)
+			if _, err := file.ReadAt(panose, offset+32); err != nil {
+				continue
+			}
+			if panose[3] == 9 { // bProportion = monospaced
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isNerdFontFamily(family string) bool {
@@ -384,16 +474,45 @@ func preferredNerdFontFamily(entries []fontEntry) string {
 	return families[0]
 }
 
+// availableFontFamilies devolve apenas as famílias monoespaçadas. Usa o
+// spacing do fontconfig e, quando ausente, inspeciona as métricas do arquivo.
 func availableFontFamilies(entries []fontEntry) []string {
-	seen := make(map[string]bool)
-	families := make([]string, 0, len(entries))
+	return availableMonoFontFamilies(entries, isMonospaceFontFile)
+}
+
+func availableMonoFontFamilies(entries []fontEntry, isMono func(string) bool) []string {
+	displayNames := make(map[string]string)
+	familyMono := make(map[string]bool)
+	fileMono := make(map[string]bool)
+
 	for _, entry := range entries {
 		key := normalizeFamily(entry.Family)
-		if key == "" || seen[key] {
+		if key == "" || strings.Contains(key, "emoji") {
 			continue
 		}
-		seen[key] = true
-		families = append(families, entry.Family)
+		if _, ok := displayNames[key]; !ok {
+			displayNames[key] = entry.Family
+		}
+		if familyMono[key] {
+			continue
+		}
+		if entry.Spacing == 100 {
+			familyMono[key] = true
+			continue
+		}
+		mono, ok := fileMono[entry.File]
+		if !ok {
+			mono = isMono(entry.File)
+			fileMono[entry.File] = mono
+		}
+		if mono {
+			familyMono[key] = true
+		}
+	}
+
+	families := make([]string, 0, len(familyMono))
+	for key := range familyMono {
+		families = append(families, displayNames[key])
 	}
 	sort.Slice(families, func(i, j int) bool {
 		left, right := normalizeFamily(families[i]), normalizeFamily(families[j])
@@ -405,8 +524,8 @@ func availableFontFamilies(entries []fontEntry) []string {
 	return families
 }
 
-// listAvailableFonts retorna "" (embutida) seguido de todas as famílias
-// instaladas na máquina.
+// listAvailableFonts retorna "" (embutida) seguido das famílias
+// monoespaçadas instaladas na máquina.
 func listAvailableFonts() []string {
 	result := []string{""}
 	return append(result, availableFontFamilies(loadSystemFontEntries())...)

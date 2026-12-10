@@ -1,7 +1,11 @@
 package main
 
 import (
+	"encoding/binary"
+	"os"
+	"path/filepath"
 	"slices"
+	"sort"
 	"testing"
 )
 
@@ -79,20 +83,97 @@ func TestPreferredNerdFontFamilyOrder(t *testing.T) {
 }
 
 func TestParseFontListAndAvailableFamilies(t *testing.T) {
-	output := "/fonts/Hack-Regular.ttf\tHack\n" +
-		"/fonts/Hack-Bold.ttf\tHack\n" +
-		"/fonts/Noto.ttf\tNotoSansM Nerd Font,NotoSansM NF\n" +
-		"/fonts/Ubuntu.ttf\tUbuntu Nerd Font\n"
+	output := "/fonts/Hack-Regular.ttf\tHack\t100\n" +
+		"/fonts/Hack-Bold.ttf\tHack\t100\n" +
+		"/fonts/Noto.ttf\tNotoSansM Nerd Font,NotoSansM NF\t\n" +
+		"/fonts/Ubuntu.ttf\tUbuntu Nerd Font\t\n" +
+		"/fonts/Proportional.ttf\tProportional\t\n" +
+		"/fonts/Emoji.ttf\tNoto Color Emoji\t100\n"
 	entries := parseFontList(output)
-	if len(entries) != 5 {
-		t.Fatalf("esperado 5 entradas, obteve %d", len(entries))
+	if len(entries) != 7 {
+		t.Fatalf("esperado 7 entradas, obteve %d", len(entries))
+	}
+	if entries[0].Spacing != 100 {
+		t.Fatalf("spacing esperado 100, obteve %d", entries[0].Spacing)
+	}
+	if entries[2].Spacing != 0 {
+		t.Fatalf("spacing esperado 0, obteve %d", entries[2].Spacing)
 	}
 
-	families := availableFontFamilies(entries)
-	want := []string{"Hack", "NotoSansM Nerd Font", "NotoSansM NF", "Ubuntu Nerd Font"}
-	if !slices.Equal(families, want) {
-		t.Fatalf("famílias = %v, esperado %v", families, want)
+	monoByFile := map[string]bool{
+		"/fonts/Noto.ttf": true,
 	}
+	families := availableMonoFontFamilies(entries, func(path string) bool {
+		return monoByFile[path]
+	})
+	want := []string{"Hack", "NotoSansM Nerd Font", "NotoSansM NF"}
+	if !slices.Equal(families, want) {
+		t.Fatalf("famílias mono = %v, esperado %v", families, want)
+	}
+}
+
+func TestIsMonospaceFontFile(t *testing.T) {
+	postFixed := make([]byte, 16)
+	binary.BigEndian.PutUint32(postFixed[0:4], 0x00020000)
+	binary.BigEndian.PutUint32(postFixed[12:16], 1)
+
+	panoseMono := make([]byte, 42)
+	panoseMono[32+3] = 9
+
+	postProportional := make([]byte, 16)
+	binary.BigEndian.PutUint32(postProportional[0:4], 0x00020000)
+
+	cases := []struct {
+		name   string
+		tables map[string][]byte
+		want   bool
+	}{
+		{"post fixed pitch", map[string][]byte{"post": postFixed}, true},
+		{"panose monospaced", map[string][]byte{"OS/2": panoseMono}, true},
+		{"proportional", map[string][]byte{"post": postProportional, "OS/2": make([]byte, 42)}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeTestFont(t, tc.tables)
+			if got := isMonospaceFontFile(path); got != tc.want {
+				t.Fatalf("isMonospaceFontFile() = %v, esperado %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func writeTestFont(t *testing.T, tables map[string][]byte) string {
+	t.Helper()
+
+	tags := make([]string, 0, len(tables))
+	for tag := range tables {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+
+	const headerSize = 12
+	directorySize := headerSize + len(tags)*16
+	content := make([]byte, directorySize)
+	binary.BigEndian.PutUint32(content[0:4], 0x00010000)
+	binary.BigEndian.PutUint16(content[4:6], uint16(len(tags)))
+
+	offset := directorySize
+	for idx, tag := range tags {
+		record := content[headerSize+idx*16 : headerSize+(idx+1)*16]
+		copy(record[0:4], tag)
+		binary.BigEndian.PutUint32(record[8:12], uint32(offset))
+		binary.BigEndian.PutUint32(record[12:16], uint32(len(tables[tag])))
+		offset += len(tables[tag])
+	}
+	for _, tag := range tags {
+		content = append(content, tables[tag]...)
+	}
+
+	path := filepath.Join(t.TempDir(), "test.ttf")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestHasNerdFontGlyphs(t *testing.T) {

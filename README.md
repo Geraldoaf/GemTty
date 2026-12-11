@@ -154,6 +154,8 @@ absoluto do binário, então funciona mesmo quando `~/.local/bin` não está no
 | `Ctrl + Shift + R` | Recarregar `config.json` e recompilar shader ativa |
 | `Ctrl + Shift + ↑` / `↓` | Aumentar / diminuir opacidade do fundo |
 
+Ao soltar o botão esquerdo após selecionar texto com o mouse, o conteúdo é copiado automaticamente para o clipboard e um aviso aparece na tela.
+
 ---
 
 ## ⚙️ Configuração

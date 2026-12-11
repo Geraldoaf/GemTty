@@ -154,6 +154,8 @@ script also refreshes the application menu cache automatically.
 | `Ctrl + Shift + R` | Reload `config.json` and recompile active shader |
 | `Ctrl + Shift + ↑` / `↓` | Increase / decrease background opacity |
 
+When you release the left mouse button after selecting text, the content is automatically copied to the clipboard and a notice appears on screen.
+
 ---
 
 ## ⚙️ Configuration

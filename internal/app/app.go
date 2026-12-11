@@ -207,6 +207,19 @@ func (app *App) showToast(msg string) {
 	app.toastUntil = time.Now().Add(2500 * time.Millisecond)
 }
 
+func (app *App) copySelection(inst *terminal.Instance) bool {
+	if inst == nil {
+		return false
+	}
+	text := inst.SelectedText()
+	if text == "" {
+		return false
+	}
+	rl.SetClipboardText(text)
+	app.showToast("Copiado")
+	return true
+}
+
 func (app *App) terminalBounds() rl.Rectangle {
 	return app.sessionUI.TerminalBounds(float32(rl.GetScreenWidth()), float32(rl.GetScreenHeight()))
 }
@@ -922,6 +935,7 @@ func (app *App) handlePaneMouseInteraction() bool {
 			return true
 		}
 		pane.instance.FinishSelection()
+		app.copySelection(pane.instance)
 		app.selectingPaneID = 0
 		return true
 	}
@@ -1360,11 +1374,8 @@ func (app *App) Update() {
 		}
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && !altHeld && rl.IsKeyPressed(rl.KeyC) {
-		if focused := app.activePane(); focused != nil && focused.instance != nil {
-			if text := focused.instance.SelectedText(); text != "" {
-				rl.SetClipboardText(text)
-				app.showToast("Copiado")
-			}
+		if focused := app.activePane(); focused != nil {
+			app.copySelection(focused.instance)
 		}
 		uiShortcutUsed = true
 	} else if ctrlHeld && shiftHeld && rl.IsKeyPressed(rl.KeyW) {

@@ -45,7 +45,7 @@ Uso: $0 [opções]
 Instala o binário, o ícone e a entrada de menu do Gemtty.
 
 Opções:
-  --no-build     Não compila; usa o binário já existente em $ROOT_DIR/$APP
+  --no-build     Não compila; usa o binário já existente em $ROOT_DIR/bin/$APP
   --uninstall    Remove os arquivos instalados
   -h, --help     Mostra esta ajuda
 
@@ -142,13 +142,18 @@ fi
 
 if [ "$DO_BUILD" -eq 1 ]; then
 	echo "==> Compilando $APP"
-	(cd "$ROOT_DIR" && go build -trimpath -o "$ROOT_DIR/$APP" ./cmd/gemtty)
+	mkdir -p "$ROOT_DIR/bin"
+	(cd "$ROOT_DIR" && go build -trimpath -o "$ROOT_DIR/bin/$APP" ./cmd/gemtty)
 fi
 
-BIN_SRC="$ROOT_DIR/$APP"
+# Compatibilidade com builds antigos que deixavam o binário na raiz do projeto.
+BIN_SRC="$ROOT_DIR/bin/$APP"
 if [ ! -x "$BIN_SRC" ]; then
-	echo "Binário não encontrado em $BIN_SRC." >&2
-	echo "Compile com 'go build -o $APP ./cmd/gemtty' ou execute sem --no-build." >&2
+	BIN_SRC="$ROOT_DIR/$APP"
+fi
+if [ ! -x "$BIN_SRC" ]; then
+	echo "Binário não encontrado em $ROOT_DIR/bin/$APP." >&2
+	echo "Compile com 'make build' ou execute sem --no-build." >&2
 	exit 1
 fi
 

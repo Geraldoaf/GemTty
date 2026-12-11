@@ -38,9 +38,9 @@ go run ./cmd/gemtty --init-shaders
 # Run in development mode
 go run ./cmd/gemtty
 
-# Build the binary
-go build -o gemtty ./cmd/gemtty
-./gemtty
+# Build the binary into bin/gemtty
+go build -o bin/gemtty ./cmd/gemtty
+./bin/gemtty
 
 # Run tests
 go test -v ./...
@@ -55,14 +55,15 @@ binary and install it together with the icons and the `.desktop` entry.
 
 | Command | What it does |
 | :--- | :--- |
-| `make` or `make all` | Build the project and produce `./gemtty` (same as `make build`) |
-| `make build` | Build the binary at `./gemtty` |
+| `make` or `make all` | Build and install the binary into `~/.local/bin` (same as `make install-bin`) |
+| `make build` | Build the binary at `bin/gemtty` |
+| `make install-bin` | Build and install only the binary into `$(BINDIR)` |
 | `make test` | Run `go test ./...` |
 | `make install` | Build and install the binary, icons, and `.desktop` entry |
 | `make uninstall` | Remove the installed files (keeps `~/.config/gemtty`) |
 | `make icons` | Regenerate the PNG icons from `packaging/gemtty.svg` |
 | `make check-desktop` | Validate the generated `.desktop` file |
-| `make clean` | Remove the `./gemtty` binary |
+| `make clean` | Remove `bin/gemtty` and the legacy root binary |
 
 The `icons` and `check-desktop` targets require `rsvg-convert` and
 `desktop-file-validate`, respectively.
@@ -88,8 +89,18 @@ Makefile variables:
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `PREFIX` | `$(HOME)/.local` | Installation prefix |
+| `BINDIR` | `$(PREFIX)/bin` | Directory where the binary is installed |
 | `DESTDIR` | empty | Staging directory for packaging |
 | `GO` | `go` | Go command used for building |
+
+The default `make` target already installs the binary into `~/.local/bin`. Use
+`make install` when you also want the icons and application menu entry. To pick
+another binary directory:
+
+```bash
+make BINDIR="$HOME/bin"
+make install BINDIR="$HOME/bin"
+```
 
 #### Installer script
 
@@ -106,7 +117,7 @@ Options:
 
 | Option | Description |
 | :--- | :--- |
-| `--no-build` | Do not build; use the existing `./gemtty` |
+| `--no-build` | Do not build; use the existing `bin/gemtty` (or legacy `./gemtty`) |
 | `--uninstall` | Remove the binary, icons, and `.desktop` entry |
 | `-h`, `--help` | Show the help |
 

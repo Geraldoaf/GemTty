@@ -1,26 +1,38 @@
 APP := gemtty
 GO ?= go
 PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
 DESTDIR ?=
+BUILD_DIR := bin
+BUILD_BIN := $(BUILD_DIR)/$(APP)
 ICON_SIZES := 16 32 48 64 128 256
 
-.PHONY: all build test install uninstall clean icons check-desktop
+.PHONY: all build install-bin install uninstall test clean icons check-desktop
 
-all: build
+# Por padrão compila e instala apenas o binário no diretório de binários
+# (~/.local/bin). Use "make install" para instalar também ícones e menu.
+all: install-bin
 
 build:
-	$(GO) build -trimpath -o $(APP) ./cmd/gemtty
+	@mkdir -p $(BUILD_DIR)
+	$(GO) build -trimpath -o $(BUILD_BIN) ./cmd/gemtty
 
-test:
-	$(GO) test ./...
+# Compila e copia o binário para $(BINDIR) sem instalar ícones ou .desktop.
+install-bin: build
+	install -d "$(DESTDIR)$(BINDIR)"
+	install -m 755 "$(BUILD_BIN)" "$(DESTDIR)$(BINDIR)/$(APP)"
+	@echo "Binário instalado em $(BINDIR)/$(APP)"
 
 # Instala em ~/.local por padrão. Para instalar no sistema:
 #   sudo make install PREFIX=/usr/local
 install: build
-	PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" ./scripts/install.sh --no-build
+	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" DESTDIR="$(DESTDIR)" ./scripts/install.sh --no-build
 
 uninstall:
-	PREFIX="$(PREFIX)" DESTDIR="$(DESTDIR)" ./scripts/install.sh --uninstall
+	PREFIX="$(PREFIX)" BINDIR="$(BINDIR)" DESTDIR="$(DESTDIR)" ./scripts/install.sh --uninstall
+
+test:
+	$(GO) test ./...
 
 # Regenera os PNGs do ícone a partir de packaging/gemtty.svg.
 icons:
@@ -40,9 +52,9 @@ check-desktop:
 		echo "desktop-file-validate não encontrado (instale desktop-file-utils)." >&2; exit 1; \
 	}
 	@tmpdir=$$(mktemp -d); \
-	sed -e "s|@EXEC@|$(PREFIX)/bin/$(APP)|g" packaging/gemtty.desktop.in > "$$tmpdir/$(APP).desktop"; \
+	sed -e "s|@EXEC@|$(BINDIR)/$(APP)|g" packaging/gemtty.desktop.in > "$$tmpdir/$(APP).desktop"; \
 	desktop-file-validate "$$tmpdir/$(APP).desktop"; \
 	rm -rf "$$tmpdir"
 
 clean:
-	rm -f $(APP)
+	rm -rf $(BUILD_DIR) $(APP)
